@@ -46,6 +46,7 @@ STANDALONE_PNPM_SUBMODULES=(
   "typst-wysiwyg|typst-wysiwyg|dist/web"
   "flowberry|flowberry|dist/web"
   "emlviewer|emlviewer|dist/web"
+  "imapi|imapi|dist/web"
 )
 
 if [[ -f "${ROOT_DIR}/.env" ]]; then
@@ -113,6 +114,7 @@ Standalone submodule repos (aliases in parentheses):
   typst-wysiwyg (in-tree, no submodule; vendored ortic/typst-wysiwyg)
   flowberry — private submodule (protronic/flowberry)
   emlviewer (eml-viewer, eml) — .eml e-mail preview
+  imapi (in-tree, no submodule) — product image conversion and image texts, needs imapi/imapi.yml
   mdpresentation-viewer (presentation-viewer, web-app-presentation-viewer)
 
 Options:

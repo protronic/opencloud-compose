@@ -17,6 +17,7 @@ OpenCloud Compose offers a modular approach to deploying OpenCloud with several 
 - **Full text search** with Apache Tika for content extraction and metadata analysis
 - **Monitoring** with metrics endpoints for observability and performance monitoring
 - **Radicale** integration for Calendar and Contacts
+- **IMApi** product image conversion and image texts (right-click in the web UI)
 - **ClamAV** antivirus scanning with ClamAV
 
 ## Quick Start Guide
@@ -230,6 +231,41 @@ COMPOSE_FILE=docker-compose.yml:radicale/radicale.yml:traefik/opencloud.yml
 This setup includes:
 - Radicale as a CalDAV (calendars, to-do lists) and CardDAV (contacts) server
 - Users access to a Personal Calendar and Addressbook
+
+### With IMApi (product images)
+
+[IMApi](https://github.com/protronic/IMApi) converts product images with ImageMagick (resize,
+soft edge, drop shadow, image text) directly in OpenCloud: right-click one or more images →
+**Bilder konvertieren**. The results are written next to the originals, by default into
+`konvertiert/<Sprache>/<Preset>/`. The app **Bildtexte** (app menu) manages the texts that are
+rendered into the images, per Artikelnummer and language.
+
+Using `-f` flags:
+```bash
+docker compose -f docker-compose.yml -f imapi/imapi.yml -f traefik/opencloud.yml up -d
+```
+
+Or by setting in `.env`:
+```
+COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:imapi/imapi.yml:traefik/opencloud.yml
+OC_WEB_APPS=...,imapi
+```
+
+Then build and deploy the web extension (`./web-app-submodules/build-web-extensions.sh imapi`,
+see [web-app-submodules/README.md](web-app-submodules/README.md)) and restart OpenCloud.
+
+This setup includes:
+- the `imapi` container (`ghcr.io/protronic/imapi`), reachable only through the OpenCloud proxy
+  under `https://<OC_DOMAIN>/imapi/` (route in `config/opencloud/proxy.yaml`); no own domain
+  and no published port
+- every request is authenticated by OpenCloud; IMApi reads and writes the images over WebDAV
+  with the user's own token, so the user's permissions apply
+- an SQLite database for the image texts in the `imapi-data` volume (`IMAPI_DATA_DIR`)
+- own presets/languages via `IMAPI_CONFIG_FILE` (see `imapi/imapi.json.example`)
+
+File names follow the convention `{Artikelnummer}[_{Index}][_{Sprache}].{ext}`, e.g.
+`1017000034_1.png` or `1017000034_EN.png`; the Artikelnummer selects the stored texts, a
+language suffix limits the conversion to that language.
 
 ### With Monitoring
 
@@ -482,6 +518,7 @@ This repository uses a modular approach with multiple compose files:
 - `traefik/` - Traefik reverse proxy configurations
 - `external-proxy/` - Configuration for external reverse proxies
 - `radicale/` - Radicale configuration
+- `imapi/` - IMApi product image conversion (backend for the `imapi` web extension)
 - `yjs/` - Yjs server configuration (collaborative editing)
 - `config/` - Configuration files for OpenCloud, Keycloak, and LDAP
 

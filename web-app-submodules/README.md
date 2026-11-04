@@ -15,6 +15,7 @@ typst-editor/dist/web                    →   OC_APPS_DIR/typst-editor/
 typst-wysiwyg/dist/web                   →   OC_APPS_DIR/typst-wysiwyg/
 flowberry/dist/web                       →   OC_APPS_DIR/flowberry/
 emlviewer/dist/web                       →   OC_APPS_DIR/emlviewer/
+imapi/dist/web                           →   OC_APPS_DIR/imapi/
 web-app-presentation-viewer/dist/mdpresentation-viewer/   →   OC_APPS_DIR/mdpresentation-viewer/
 external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<name>/  (deploy-built-apps.sh)
                                                               ↓
@@ -52,6 +53,10 @@ external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<na
   inlined `cid:` images and blocked remote content, attachments (download or save next to the
   `.eml`), print / PDF via the browser print dialog. OpenCloud port of the Nextcloud Eml Viewer by
   newroco - everything runs client-side (postal-mime + DOMPurify), no server component needed
+- **`imapi`** lives directly in this repository (no submodule); right-click action
+  „Bild(er) konvertieren“ for images and the app „Bildtexte“ for
+  [IMApi](https://github.com/protronic/IMApi) - needs the backend container from
+  `imapi/imapi.yml`, see `imapi/README.md`
 - **Build output** stays in each submodule's `dist/` directory (`dist/web` for blockberry-editor)
 - **`OC_APPS_DIR`** is the directory OpenCloud reads extensions from (default: `./config/opencloud/apps`)
 - The build script **cleans** `OC_APPS_DIR` (except `.gitkeep`) and **copies** each built app into it (no symlinks)

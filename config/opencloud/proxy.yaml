@@ -2,9 +2,15 @@
 # request on '/carddav/', '/caldav/' and the respective '/.well-knwown'
 # endpoints to the radicale container and setting the required headers.
 # '/yjs' is forwarded to the yjs container.
+# '/imapi/' is forwarded to the imapi container (imapi/imapi.yml); the route is
+# protected, so only logged in users get through, with their token in the
+# Authorization header (IMApi uses it for WebDAV and does not need the reva token).
 additional_policies:
   - name: default
     routes:
+      - endpoint: /imapi/
+        backend: http://imapi:8080
+        skip_x_access_token: true
       - endpoint: /yjs
         backend: http://yjs:1234
         unprotected: true

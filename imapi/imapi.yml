@@ -1,0 +1,35 @@
+---
+# IMApi: product image conversion (ImageMagick) and image texts for OpenCloud.
+# The web extension "imapi" (web-app-submodules/imapi, add it to OC_WEB_APPS) calls
+# https://${OC_DOMAIN}/imapi/api/... - the OpenCloud proxy authenticates the user and
+# forwards the request (route in config/opencloud/proxy.yaml). IMApi reads and writes
+# the images over WebDAV with the user's own token, so no port is published here.
+services:
+  opencloud:
+    volumes:
+      # the /imapi/ route is configured in the proxy
+      - ./config/opencloud/proxy.yaml:/etc/opencloud/proxy.yaml
+  imapi:
+    image: ${IMAPI_DOCKER_IMAGE:-ghcr.io/protronic/imapi}:${IMAPI_DOCKER_TAG:-latest}
+    user: ${OC_CONTAINER_UID_GID:-1000:1000}
+    networks:
+      opencloud-net:
+    environment:
+      # internal address of OpenCloud, no TLS between the containers
+      ImApi__OpenCloudUrl: ${IMAPI_OPENCLOUD_URL:-http://opencloud:9200}
+      ImApi__OpenCloudInsecure: "${INSECURE:-false}"
+      ImApi__DefaultOutputFolder: ${IMAPI_OUTPUT_FOLDER:-konvertiert}
+      ImApi__MaxParallelConversions: ${IMAPI_MAX_PARALLEL_CONVERSIONS:-2}
+      Logging__LogLevel__Default: ${IMAPI_LOG_LEVEL:-Information}
+    volumes:
+      # SQLite database with the image texts
+      - ${IMAPI_DATA_DIR:-imapi-data}:/data
+      # own presets and languages: copy imapi/imapi.json.example to e.g.
+      # custom/imapi.json and set IMAPI_CONFIG_FILE=./custom/imapi.json
+      - ${IMAPI_CONFIG_FILE:-./imapi/imapi.default.json}:/app/config/imapi.json:ro
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
+
+volumes:
+  imapi-data:

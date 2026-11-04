@@ -1,0 +1,15 @@
+{
+  "ImApi": {
+    "Languages": [ "DE", "EN" ],
+    "DefaultOutputFolder": "konvertiert",
+    "Presets": [
+      { "Name": "web", "Width": 500, "Height": 500, "Format": "png", "Background": "#FFFFFFFF", "ApplyText": true, "Languages": [ "DE", "EN" ], "Selected": true },
+      { "Name": "thumb", "Width": 100, "Height": 100, "Format": "png", "Background": "#FFFFFFFF", "ApplyText": true, "Languages": [ "DE" ], "Selected": true },
+      { "Name": "100x100", "Width": 100, "Height": 100, "Format": "png", "Background": "#00000000", "ApplyText": true, "Languages": [ "DE", "EN" ], "Selected": true },
+      { "Name": "200x200", "Width": 200, "Height": 200, "Format": "png", "Background": "#00000000", "ApplyText": true, "Languages": [ "DE", "EN" ], "Selected": true },
+      { "Name": "2000x2000", "Width": 2000, "Height": 2000, "Format": "png", "Background": "#00000000", "ApplyText": true, "Languages": [ "DE" ], "Selected": true },
+      { "Name": "max", "Width": 0, "Height": 0, "Format": "png", "Background": "#00000000", "ApplyText": true, "Languages": [ "DE" ], "Selected": true },
+      { "Name": "shop-jpg", "Width": 1200, "Height": 1200, "Format": "jpg", "Background": "#FFFFFFFF", "ApplyText": false, "Languages": [], "Selected": false }
+    ]
+  }
+}
