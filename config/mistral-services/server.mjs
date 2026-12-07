@@ -4,8 +4,9 @@
 //   chat        a request to the model            POST {prefix}/v1/chat/completions
 //   ocr         text, tables and images of a PDF  POST {prefix}/v1/ocr
 //               or scan (document service)
-//   web_search  a request the model may research  POST {prefix}/v1/conversations
-//               on the web for (conversations API)
+//   web_search  research on the web               POST {prefix}/v1/conversations
+//               (conversations API), always with the search model: the
+//               editor takes the result as context for the picked model
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
 // The browser talks to it with Mistral's SDK; this service decides what passes:
@@ -55,8 +56,9 @@ function parseModels(list) {
 const listed = parseModels(env.MISTRAL_MODELS);
 const MODELS = listed.length ? listed : [{id: env.MISTRAL_MODEL || 'mistral-large-latest', effort: EFFORT}];
 const DEFAULT_MODEL = MODELS[0];
-// The model that researches, when it is to be a fixed one; else the one the request picked.
-const SEARCH_MODEL = env.MISTRAL_SEARCH_MODEL || '';
+// The model that researches on the web, whatever a request names. Not every
+// model Mistral hosts can (GLM-5.4: "does not support builtin connectors").
+const SEARCH_MODEL = env.MISTRAL_SEARCH_MODEL || 'mistral-large-latest';
 // Set to empty, the document service is switched off.
 const OCR_MODEL = env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest';
 const WEB_SEARCH = !/^(|false|0|no|off)$/i.test((env.MISTRAL_WEB_SEARCH ?? 'true').trim());
@@ -135,10 +137,8 @@ function conversationRequest(input) {
   const given = args && typeof args === 'object' ? args : {};
   const completion = {...maxTokens(given.max_tokens)};
   if (typeof given.temperature === 'number') completion.temperature = given.temperature;
-  // A fixed search model gets its effort from the list, or MISTRAL_EFFORT when it is not on it.
-  const model = SEARCH_MODEL
-    ? MODELS.find((entry) => entry.id === SEARCH_MODEL) ?? {id: SEARCH_MODEL, effort: EFFORT}
-    : pickModel(input.model);
+  // The search model gets its effort from the list, or MISTRAL_EFFORT when it is not on it.
+  const model = MODELS.find((entry) => entry.id === SEARCH_MODEL) ?? {id: SEARCH_MODEL, effort: EFFORT};
   if (model.effort) completion.reasoning_effort = model.effort;
   return {
     model: model.id,
@@ -239,7 +239,7 @@ async function handle(req, res) {
       services,
       model: DEFAULT_MODEL.id,
       models: MODELS,
-      ...(SEARCH_MODEL ? {search_model: SEARCH_MODEL} : {}),
+      ...(WEB_SEARCH ? {search_model: SEARCH_MODEL} : {}),
       ...(MAX_TOKENS ? {max_tokens: MAX_TOKENS} : {}),
     });
   }
@@ -267,7 +267,8 @@ const server = createServer((req, res) => {
 server.listen(PORT, () => {
   if (!GATEWAY_KEY) console.error('mistral-services: LLM_GATEWAY_KEY is not set in .env; every request is refused.');
   const models = MODELS.map((model) => (model.effort ? `${model.id} (${model.effort})` : model.id)).join(', ');
-  const offered = services.length ? `offering ${services.join(', ')} with ${models}` : 'offering nothing (LLM_MISTRAL_API_KEY is not set)';
+  const research = services.includes('web_search') ? `, research with ${SEARCH_MODEL}` : '';
+  const offered = services.length ? `offering ${services.join(', ')} with ${models}${research}` : 'offering nothing (LLM_MISTRAL_API_KEY is not set)';
   console.log(`mistral-services: ${offered}, listening on ${PORT}`);
 });
 

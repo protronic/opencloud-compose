@@ -101,7 +101,7 @@ services:
       # document service (OCR); set to empty it is switched off
       MISTRAL_OCR_MODEL: ${LLM_MISTRAL_OCR_MODEL-mistral-ocr-latest}
       MISTRAL_WEB_SEARCH: ${LLM_MISTRAL_WEB_SEARCH:-true}
-      # the model that researches, when it is to be another one
+      # the model that researches on the web; empty: mistral-large-latest
       MISTRAL_SEARCH_MODEL: ${LLM_MISTRAL_SEARCH_MODEL:-}
     volumes:
       - ./config/mistral-services/server.mjs:/etc/mistral-services/server.mjs:ro
