@@ -103,6 +103,9 @@ services:
       MISTRAL_WEB_SEARCH: ${LLM_MISTRAL_WEB_SEARCH:-true}
       # the model that researches on the web; empty: mistral-large-latest
       MISTRAL_SEARCH_MODEL: ${LLM_MISTRAL_SEARCH_MODEL:-}
+    # server.mjs is mounted and read once at start: after a git pull that
+    # changes it, `docker compose up -d` leaves the container as it is, so run
+    # `docker compose restart mistral-services`.
     volumes:
       - ./config/mistral-services/server.mjs:/etc/mistral-services/server.mjs:ro
     healthcheck:
