@@ -185,6 +185,24 @@ test('euro-office: its key opens chat and ocr, not the web search and its images
   assert.match(both.out, /POST \/llm\/mistral\/v1\/conversations 403 \d+ms euro-office\n/);
 });
 
+test('euro-office: the requests of its AI plugin pass, the model is set here', async () => {
+  // As the plugin builds them (provider "Mistral"); "mistral-services" is the label of the model in ai/euro-office.yml.
+  const image = 'data:image/png;base64,AAAA';
+  const vision = [{role: 'user', content: [{type: 'text', text: 'What is on it?'}, {type: 'image_url', image_url: {url: image}}]}];
+  const chat = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {model: 'mistral-services', messages: vision, stream: true}});
+  assert.equal(chat.status, 200);
+  await chat.text();
+  assert.deepEqual(received.at(-1).body, {model: 'model-a', messages: vision, stream: true, reasoning_effort: 'high'});
+
+  const document = {type: 'image_url', image_url: image};
+  const ocr = await call(both, '/v1/ocr', {key: OFFICE_KEY, body: {model: 'mistral-services', document, include_image_base64: true}});
+  assert.equal(ocr.status, 200);
+  assert.deepEqual(received.at(-1).body, {model: 'ocr-model', document, include_image_base64: true});
+
+  // The list of models is asked for only by the settings dialog, which is gone with settings from the server.
+  assert.equal((await call(both, '/v1/models', {key: OFFICE_KEY, method: 'GET'})).status, 404);
+});
+
 test('Euro Office switched off: its key, an empty and an unknown one get 401; the editor is not affected', async () => {
   assert.match(editorOnly.out, /open to typst-editor, listening/);
   for (const key of [OFFICE_KEY, '', undefined, 'unknown']) {

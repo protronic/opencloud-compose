@@ -1,6 +1,7 @@
 ---
-# AI plugin for Euro Office. Needs weboffice/euro-office.yml in COMPOSE_FILE
-# and comes after it.
+# AI plugin for Euro Office. Needs weboffice/euro-office.yml and
+# ai/mistral-services.yml in COMPOSE_FILE and comes after
+# weboffice/euro-office.yml.
 # The image of Euro Office ships no plugins. The one-shot container
 # euro-office-ai-plugin downloads one pinned commit of Euro-Office/plugins,
 # checks the archive against a SHA-256, packs the AI plugin with the pack
@@ -13,6 +14,16 @@
 # restart needs no network. To change the commit, set
 # EURO_OFFICE_AI_PLUGIN_REF and EURO_OFFICE_AI_PLUGIN_SHA256, then run
 # `docker compose up -d` and `docker compose restart euro-office`.
+# The settings of the plugin come from the server (aiSettings in the config
+# euro-office-ai below, format of the example .dev/docker/compose.ai.yml of the
+# plugin): the plugin is on for every user, its settings button is gone and
+# the browser holds no key. It sends every request to /ai-proxy of Euro
+# Office, which checks the session of the document, puts in
+# LLM_EURO_OFFICE_KEY and hands on only to the address of the provider:
+# mistral-services (ai/mistral-services.yml), chat/completions for chat,
+# summarization, translation, text analysis and vision, ocr for OCR. Without
+# LLM_EURO_OFFICE_KEY mistral-services refuses these requests. After a change
+# of the key, `docker compose up -d` recreates euro-office with the new file.
 services:
   euro-office:
     depends_on:
@@ -53,8 +64,18 @@ volumes:
 
 configs:
   euro-office-ai:
-    # The AI plugin is a background plugin: the editors start it only when its
-    # GUID is listed here; without the entry every user has to switch it on.
+    # autostart: the AI plugin is a background plugin: the editors start it
+    # only when its GUID is listed here; without the entry every user has to
+    # switch it on.
+    # aiSettings: the key is filled in from .env when the container is created
+    # and is in no file of the repository; Euro Office hands the settings to
+    # the browser without it. The provider has to be named "Mistral": by the
+    # name the plugin takes its Mistral provider, which appends /v1 to the url
+    # and sends OCR to /v1/ocr. The model id is only a label: mistral-services
+    # sets the model itself (LLM_MISTRAL_MODEL, LLM_MISTRAL_OCR_MODEL).
+    # capabilities 385: chat 1 + vision 128 + tools 256; endpoints 1: chat
+    # completions. aiSettings.proxy stays empty: with it the server would send
+    # the requests to that host and add its own token.
     content: |
       {
         "services": {
@@ -62,6 +83,41 @@ configs:
             "plugins": {
               "autostart": ["asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}"]
             }
+          }
+        },
+        "aiSettings": {
+          "version": 3,
+          "proxy": "",
+          "providers": {
+            "Mistral": {
+              "name": "Mistral",
+              "url": "http://mistral-services:8080/llm/mistral",
+              "key": "${LLM_EURO_OFFICE_KEY:-}",
+              "models": [
+                {
+                  "id": "mistral-services",
+                  "name": "mistral-services",
+                  "endpoints": [1],
+                  "options": { "max_input_tokens": 128000 }
+                }
+              ]
+            }
+          },
+          "models": [
+            {
+              "id": "mistral-services",
+              "name": "mistral-services",
+              "provider": "Mistral",
+              "capabilities": 385
+            }
+          ],
+          "actions": {
+            "Chat": { "model": "mistral-services" },
+            "Summarization": { "model": "mistral-services" },
+            "Translation": { "model": "mistral-services" },
+            "TextAnalyze": { "model": "mistral-services" },
+            "Vision": { "model": "mistral-services" },
+            "OCR": { "model": "mistral-services" }
           }
         }
       }
