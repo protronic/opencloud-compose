@@ -1,0 +1,67 @@
+---
+# AI plugin for Euro Office. Needs weboffice/euro-office.yml in COMPOSE_FILE
+# and comes after it.
+# The image of Euro Office ships no plugins. The one-shot container
+# euro-office-ai-plugin downloads one pinned commit of Euro-Office/plugins,
+# checks the archive against a SHA-256, packs the AI plugin with the pack
+# script of that repository and writes it into two volumes
+# (config/euro-office/ai-plugin.sh). euro-office mounts them read-only into
+# sdkjs-plugins/: the plugin as ai/ and the helpers its pages load as v1/, so
+# nothing is loaded from onlyoffice.github.io. The plugin is AGPL-3.0-only: it
+# is mounted unchanged and none of its code is part of this repository.
+# Volumes that already hold the pinned commit are left as they are, so a
+# restart needs no network. To change the commit, set
+# EURO_OFFICE_AI_PLUGIN_REF and EURO_OFFICE_AI_PLUGIN_SHA256, then run
+# `docker compose up -d` and `docker compose restart euro-office`.
+services:
+  euro-office:
+    depends_on:
+      euro-office-ai-plugin:
+        condition: service_completed_successfully
+    volumes:
+      - euro-office-ai-plugin:/var/www/euro-office/documentserver/sdkjs-plugins/ai:ro
+      - euro-office-plugins-v1:/var/www/euro-office/documentserver/sdkjs-plugins/v1:ro
+    configs:
+      # read after local.json, which the image writes at start (node-config, NODE_ENV=production-linux)
+      - source: euro-office-ai
+        target: /etc/euro-office/documentserver/local-production-linux.json
+
+  euro-office-ai-plugin:
+    image: ${EURO_OFFICE_AI_PLUGIN_DOCKER_IMAGE:-python}:${EURO_OFFICE_AI_PLUGIN_DOCKER_TAG:-3.15.2-alpine}
+    networks:
+      opencloud-net:
+    # the image only brings Python and the shell tools the script needs
+    command: ["sh", "/etc/euro-office/ai-plugin.sh", "/plugins"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PLUGIN_REF: ${EURO_OFFICE_AI_PLUGIN_REF:-6161737422e45986caeb3b3004775ac7c8e76a70}
+      PLUGIN_SHA256: ${EURO_OFFICE_AI_PLUGIN_SHA256:-e76a408ba0a6ebf37239d7b0b74e1951a410a32fd8159daa5a9b388ebcf275a3}
+    volumes:
+      - ./config/euro-office/ai-plugin.sh:/etc/euro-office/ai-plugin.sh:ro
+      - euro-office-ai-plugin:/plugins/ai
+      - euro-office-plugins-v1:/plugins/v1
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: "no"
+
+volumes:
+  euro-office-ai-plugin:
+  euro-office-plugins-v1:
+
+configs:
+  euro-office-ai:
+    # The AI plugin is a background plugin: the editors start it only when its
+    # GUID is listed here; without the entry every user has to switch it on.
+    content: |
+      {
+        "services": {
+          "CoAuthoring": {
+            "plugins": {
+              "autostart": ["asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}"]
+            }
+          }
+        }
+      }
