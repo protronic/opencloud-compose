@@ -1,0 +1,287 @@
+// Tests for server.mjs: the service runs as a child process, with
+// MISTRAL_API_BASE pointing to a mock of Mistral (a local HTTP server here).
+// No dependencies. Run with: node --test config/mistral-services/
+// (package.json names this file as "main": Node 22 and later take no folder
+// for --test otherwise. The container mounts only server.mjs.)
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {after, before, test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+
+const SERVER = fileURLToPath(new URL('./server.mjs', import.meta.url));
+// Made up for the tests; no real keys.
+const EDITOR_KEY = 'test-key-of-the-editor';
+const OFFICE_KEY = 'test-key-of-euro-office';
+const PROVIDER_KEY = 'test-key-of-the-provider';
+
+/** What the mock of Mistral received, and what it answers to a stream. */
+const received = [];
+let streamGate;
+
+const mistral = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  received.push({method: req.method, path: req.url, authorization: req.headers.authorization, body});
+  if (body.stream) {
+    res.writeHead(200, {'Content-Type': 'text/event-stream'});
+    res.write('data: {"choices":[{"delta":{"content":"one"}}]}\n\n');
+    // The second event only leaves once the test has read the first.
+    await streamGate?.promise;
+    res.write('data: {"choices":[{"delta":{"content":"two"}}]}\n\n');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({id: 'mock', path: req.url}));
+});
+
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server.address().port;
+}
+
+/** A port that is free right now. */
+async function freePort() {
+  const probe = createServer();
+  const port = await listen(probe);
+  probe.close();
+  await once(probe, 'close');
+  return port;
+}
+
+const children = [];
+
+/** Starts the service with the given environment; resolves once it listens. */
+async function start(settings) {
+  const port = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    env: {
+      PATH: process.env.PATH,
+      PORT: String(port),
+      MISTRAL_API_BASE: `http://127.0.0.1:${mistral.address().port}`,
+      MISTRAL_API_KEY: PROVIDER_KEY,
+      GATEWAY_KEY: EDITOR_KEY,
+      ...settings,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(child);
+  const service = {child, out: '', err: '', base: `http://127.0.0.1:${port}/llm/mistral`};
+  child.stderr.on('data', (chunk) => (service.err += chunk));
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', (chunk) => {
+      service.out += chunk;
+      if (service.out.includes('listening on')) resolve();
+    });
+    child.on('exit', (code) => reject(new Error(`server.mjs ended with ${code}: ${service.err}`)));
+  });
+  return service;
+}
+
+function call(service, path, {key, body, method = 'POST'} = {}) {
+  return fetch(`${service.base}${path}`, {
+    method,
+    headers: {...(key === undefined ? {} : {Authorization: `Bearer ${key}`}), 'Content-Type': 'application/json'},
+    ...(method === 'POST' ? {body: JSON.stringify(body ?? {})} : {}),
+  });
+}
+
+/** Waits until the log of the service holds the line; the line is written when the connection closes. */
+async function logged(service, line) {
+  for (let tries = 0; tries < 100 && !service.out.includes(line); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(service.out.includes(line), `log line "${line}" not found in:\n${service.out}`);
+}
+
+const CHAT = {messages: [{role: 'user', content: 'Hello'}]};
+const OCR = {document: {type: 'document_url', document_url: 'data:application/pdf;base64,AAAA'}};
+
+/** Both applications, the editor with a list of models. */
+let both;
+/** Euro Office switched off: no EURO_OFFICE_KEY. */
+let editorOnly;
+
+before(async () => {
+  await listen(mistral);
+  [both, editorOnly] = await Promise.all([
+    start({EURO_OFFICE_KEY: OFFICE_KEY, MISTRAL_MODELS: 'model-a:high,model-b:', MISTRAL_SEARCH_MODEL: 'search-model', MISTRAL_OCR_MODEL: 'ocr-model'}),
+    start({}),
+  ]);
+});
+
+after(() => {
+  for (const child of children) child.kill();
+  mistral.close();
+  mistral.closeAllConnections();
+});
+
+test('without a key or with a wrong one: 401, nothing reaches Mistral', async () => {
+  const before = received.length;
+  for (const key of [undefined, '', 'wrong', `${EDITOR_KEY}x`, PROVIDER_KEY]) {
+    const res = await call(both, '/v1/chat/completions', {key, body: CHAT});
+    assert.equal(res.status, 401, `key ${JSON.stringify(key)}`);
+    assert.equal((await res.json()).type, 'mistral_services_error');
+  }
+  // The key alone, without "Bearer", is no key.
+  const bare = await fetch(`${both.base}/v1/services`, {headers: {Authorization: EDITOR_KEY}});
+  assert.equal(bare.status, 401);
+  assert.equal(received.length, before);
+  await logged(both, 'POST /llm/mistral/v1/chat/completions 401');
+  assert.match(both.out, /POST \/llm\/mistral\/v1\/chat\/completions 401 \d+ms -\n/);
+});
+
+test('typst-editor: the gateway key opens every service, as before', async () => {
+  const services = await call(both, '/v1/services', {key: EDITOR_KEY, method: 'GET'});
+  assert.equal(services.status, 200);
+  assert.deepEqual(await services.json(), {
+    services: ['chat', 'ocr', 'web_search', 'web_images'],
+    model: 'model-a',
+    models: [{id: 'model-a', effort: 'high'}, {id: 'model-b', effort: ''}],
+    search_model: 'search-model',
+  });
+
+  for (const [path, body] of [['/v1/chat/completions', CHAT], ['/v1/ocr', OCR], ['/v1/conversations', {inputs: 'search this'}]]) {
+    const res = await call(both, path, {key: EDITOR_KEY, body});
+    assert.equal(res.status, 200, path);
+    assert.deepEqual(await res.json(), {id: 'mock', path});
+    assert.equal(received.at(-1).path, path);
+  }
+  // Open to the editor: the refusal comes from the check of the address, not from the key.
+  const image = await call(both, '/v1/web_image', {key: EDITOR_KEY, body: {url: 'http://127.0.0.1/image.png'}});
+  assert.equal(image.status, 403);
+  assert.match((await image.json()).message, /not a public address/);
+
+  await logged(both, 'POST /llm/mistral/v1/conversations 200');
+  assert.match(both.out, /POST \/llm\/mistral\/v1\/chat\/completions 200 \d+ms typst-editor\n/);
+  assert.match(both.out, /POST \/llm\/mistral\/v1\/conversations 200 \d+ms typst-editor\n/);
+});
+
+test('euro-office: its key opens chat and ocr, not the web search and its images', async () => {
+  const services = await call(both, '/v1/services', {key: OFFICE_KEY, method: 'GET'});
+  assert.equal(services.status, 200);
+  assert.deepEqual((await services.json()).services, ['chat', 'ocr']);
+
+  for (const [path, body] of [['/v1/chat/completions', CHAT], ['/v1/ocr', OCR]]) {
+    const res = await call(both, path, {key: OFFICE_KEY, body});
+    assert.equal(res.status, 200, path);
+    assert.equal(received.at(-1).path, path);
+  }
+  const before = received.length;
+  for (const [path, body, service] of [
+    ['/v1/conversations', {inputs: 'search this'}, 'web_search'],
+    ['/v1/web_image', {url: 'https://example.org/image.png'}, 'web_images'],
+  ]) {
+    const res = await call(both, path, {key: OFFICE_KEY, body});
+    assert.equal(res.status, 403, path);
+    assert.equal((await res.json()).message, `${service} is not open to euro-office`);
+  }
+  assert.equal(received.length, before);
+
+  await logged(both, 'POST /llm/mistral/v1/web_image 403');
+  assert.match(both.out, /POST \/llm\/mistral\/v1\/chat\/completions 200 \d+ms euro-office\n/);
+  assert.match(both.out, /POST \/llm\/mistral\/v1\/conversations 403 \d+ms euro-office\n/);
+});
+
+test('Euro Office switched off: its key, an empty and an unknown one get 401; the editor is not affected', async () => {
+  assert.match(editorOnly.out, /open to typst-editor, listening/);
+  for (const key of [OFFICE_KEY, '', undefined, 'unknown']) {
+    const res = await call(editorOnly, '/v1/chat/completions', {key, body: CHAT});
+    assert.equal(res.status, 401, `key ${JSON.stringify(key)}`);
+  }
+  // "Bearer " with nothing behind it must not match the empty key of the application switched off.
+  const empty = await fetch(`${editorOnly.base}/v1/services`, {headers: {Authorization: 'Bearer '}});
+  assert.equal(empty.status, 401);
+
+  const res = await call(editorOnly, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT});
+  assert.equal(res.status, 200);
+  // Without a list of models: the default model and effort.
+  assert.equal(received.at(-1).body.model, 'mistral-large-latest');
+});
+
+test('without the gateway key the editor is refused, Euro Office works', async () => {
+  const service = await start({GATEWAY_KEY: '', EURO_OFFICE_KEY: OFFICE_KEY});
+  assert.match(service.err, /LLM_GATEWAY_KEY is not set/);
+  assert.equal((await call(service, '/v1/chat/completions', {key: '', body: CHAT})).status, 401);
+  assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 401);
+  assert.equal((await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT})).status, 200);
+});
+
+test('model, reasoning effort and tools are set by the server', async () => {
+  const asked = {
+    ...CHAT,
+    model: 'some-other-model',
+    reasoning_effort: 'none',
+    temperature: 0.2,
+    safe_prompt: true,
+    tools: [{type: 'web_search'}, {type: 'function', function: {name: 'lookup', parameters: {}}}],
+    tool_choice: 'auto',
+  };
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) {
+    await call(both, '/v1/chat/completions', {key, body: asked});
+    assert.deepEqual(received.at(-1).body, {
+      model: 'model-a',
+      messages: CHAT.messages,
+      stream: false,
+      temperature: 0.2,
+      tools: [{type: 'function', function: {name: 'lookup', parameters: {}}}],
+      tool_choice: 'auto',
+      reasoning_effort: 'high',
+    });
+  }
+  // A model of the list is taken, with its own effort (none for model-b).
+  await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body: {...CHAT, model: 'model-b', reasoning_effort: 'max'}});
+  assert.deepEqual(received.at(-1).body, {model: 'model-b', messages: CHAT.messages, stream: false});
+
+  await call(both, '/v1/ocr', {key: OFFICE_KEY, body: {...OCR, model: 'some-other-model', pages: [0]}});
+  assert.deepEqual(received.at(-1).body, {model: 'ocr-model', document: OCR.document, pages: [0]});
+
+  await call(both, '/v1/conversations', {
+    key: EDITOR_KEY,
+    body: {inputs: 'search this', model: 'some-other-model', store: true, tools: [{type: 'code_interpreter'}], completion_args: {reasoning_effort: 'max'}},
+  });
+  assert.deepEqual(received.at(-1).body, {
+    model: 'search-model',
+    inputs: 'search this',
+    stream: false,
+    store: false,
+    tools: [{type: 'web_search'}],
+    completion_args: {},
+  });
+});
+
+test('the key of the provider is put in, the key of the caller stays here', async () => {
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) {
+    await call(both, '/v1/chat/completions', {key, body: CHAT});
+    assert.equal(received.at(-1).authorization, `Bearer ${PROVIDER_KEY}`);
+    assert.ok(!JSON.stringify(received.at(-1)).includes(key));
+  }
+});
+
+test('a stream is handed on as it arrives', async () => {
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) {
+    streamGate = Promise.withResolvers();
+    const res = await call(both, '/v1/chat/completions', {key, body: {...CHAT, stream: true}});
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type'), /^text\/event-stream/);
+    assert.equal(received.at(-1).body.stream, true);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    // The first event is here while Mistral still holds the second back.
+    const first = decoder.decode((await reader.read()).value);
+    assert.equal(first, 'data: {"choices":[{"delta":{"content":"one"}}]}\n\n');
+    streamGate.resolve();
+    let rest = '';
+    for (let part = await reader.read(); !part.done; part = await reader.read()) rest += decoder.decode(part.value);
+    assert.equal(rest, 'data: {"choices":[{"delta":{"content":"two"}}]}\n\ndata: [DONE]\n\n');
+  }
+});
+
+test('other endpoints stay closed', async () => {
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) {
+    assert.equal((await call(both, '/v1/files', {key, body: {}})).status, 404);
+    assert.equal((await call(both, '/v1/chat/completions', {key, method: 'GET'})).status, 404);
+  }
+});

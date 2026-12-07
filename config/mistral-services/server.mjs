@@ -1,5 +1,5 @@
 // Mistral services (ai/mistral-services.yml): the door to Mistral's own API for the
-// applications of this server, first of all the assistant of the typst-editor.
+// applications of this server: the assistant of the typst-editor and Euro Office.
 // Three services, each in Mistral's format:
 //   chat        a request to the model            POST {prefix}/v1/chat/completions
 //   ocr         text, tables and images of a PDF  POST {prefix}/v1/ocr
@@ -22,12 +22,15 @@
 //     only from the server's list (MISTRAL_MODELS), anything else gets the
 //     first model of that list
 //   - nothing is stored at Mistral (conversations: store false)
-//   - the provider key is added here; the caller has to present the gateway
-//     key, which the OpenCloud proxy fills in for logged-in users
+//   - the provider key is added here; the caller has to present the key of
+//     its application (APPLICATIONS): the typst-editor the gateway key, which
+//     the OpenCloud proxy fills in for logged-in users, Euro Office its own.
+//     The key decides which services a caller may use
 // The answer is handed back as it arrives (server-sent events included), and a
 // request the browser gives up is given up at Mistral as well.
 //
 // No dependencies: Node's own http server and fetch. Bodies are never logged.
+// Tests (server.test.mjs, against a mock of Mistral): node --test config/mistral-services/
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {lookup} from 'node:dns';
 import {createServer, request as httpRequest} from 'node:http';
@@ -40,6 +43,8 @@ const PORT = Number(env.PORT || 8080);
 const PREFIX = (env.SERVICE_ROOT_PATH ?? '/llm/mistral').replace(/\/+$/, '');
 const UPSTREAM = (env.MISTRAL_API_BASE || 'https://api.mistral.ai').replace(/\/+$/, '');
 const GATEWAY_KEY = env.GATEWAY_KEY ?? '';
+// Euro Office calls with its own key, directly in the Docker network. Empty: Euro Office is switched off.
+const EURO_OFFICE_KEY = env.EURO_OFFICE_KEY ?? '';
 const MISTRAL_KEY = env.MISTRAL_API_KEY ?? '';
 // Reasoning effort of a model whose entry names none.
 const EFFORT = env.MISTRAL_EFFORT ?? '';
@@ -83,6 +88,16 @@ const MAX_IMAGE = Number(env.MAX_IMAGE_BYTES || 15 * 1024 * 1024);
 const services = !MISTRAL_KEY
   ? []
   : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : [])];
+
+/**
+ * The applications that may call, each with its key and the services open to
+ * it (of those offered). A request belongs to the application whose key it
+ * presents; without a key an application is switched off.
+ */
+const APPLICATIONS = [
+  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images']},
+  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr']},
+];
 
 class Refusal extends Error {
   constructor(status, message) {
@@ -182,10 +197,16 @@ function refuse(res, status, message) {
   send(res, status, {object: 'error', message, type: 'mistral_services_error', code: status});
 }
 
+/** The application whose key the request presents, or undefined. Every key is compared, each in constant time. */
 function authorized(req) {
-  if (!GATEWAY_KEY) return false;
   const digest = (value) => createHash('sha256').update(value).digest();
-  return timingSafeEqual(digest(req.headers.authorization ?? ''), digest(`Bearer ${GATEWAY_KEY}`));
+  const given = digest(req.headers.authorization ?? '');
+  let found;
+  for (const application of APPLICATIONS) {
+    const match = timingSafeEqual(given, digest(`Bearer ${application.key}`));
+    if (match && application.key && !found) found = application;
+  }
+  return found;
 }
 
 async function readJson(req) {
@@ -414,12 +435,18 @@ async function handle(req, res) {
   const path = (req.url ?? '').split('?')[0];
   if (req.method === 'GET' && path === '/healthz') return send(res, 200, {status: 'ok'});
   if (!path.startsWith(`${PREFIX}/`)) return refuse(res, 404, 'not found');
-  if (!authorized(req)) return refuse(res, 401, 'unauthorized');
+  const application = authorized(req);
+  if (!application) return refuse(res, 401, 'unauthorized');
+  // For the log line.
+  req.application = application.name;
+  const open = (service) => {
+    if (!application.services.includes(service)) throw new Refusal(403, `${service} is not open to ${application.name}`);
+  };
   const endpoint = `${req.method} ${path.slice(PREFIX.length)}`;
-  // What is offered: the editor asks once and shows only that.
+  // What is offered to this application: the editor asks once and shows only that.
   if (endpoint === 'GET /v1/services') {
     return send(res, 200, {
-      services,
+      services: services.filter((service) => application.services.includes(service)),
       model: DEFAULT_MODEL.id,
       models: MODELS,
       ...(WEB_SEARCH ? {search_model: SEARCH_MODEL} : {}),
@@ -427,11 +454,13 @@ async function handle(req, res) {
     });
   }
   if (endpoint === 'POST /v1/web_image') {
+    open('web_images');
     if (!services.includes('web_images')) return refuse(res, 404, 'web_images is not offered');
     return webImage(req, res);
   }
   const route = ROUTES[endpoint];
   if (!route) return refuse(res, 404, 'not found');
+  open(route.service);
   if (!services.includes(route.service)) return refuse(res, 404, `${route.service} is not offered`);
   await forward(req, res, route);
 }
@@ -440,7 +469,8 @@ const server = createServer((req, res) => {
   const started = Date.now();
   res.on('close', () => {
     if (req.url !== '/healthz') {
-      console.log(`${req.method} ${(req.url ?? '').split('?')[0]} ${res.statusCode} ${Date.now() - started}ms`);
+      // The application the key stands for; "-" when the request presented none.
+      console.log(`${req.method} ${(req.url ?? '').split('?')[0]} ${res.statusCode} ${Date.now() - started}ms ${req.application ?? '-'}`);
     }
   });
   handle(req, res).catch((err) => {
@@ -452,11 +482,15 @@ const server = createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-  if (!GATEWAY_KEY) console.error('mistral-services: LLM_GATEWAY_KEY is not set in .env; every request is refused.');
+  if (!GATEWAY_KEY) console.error('mistral-services: LLM_GATEWAY_KEY is not set in .env; every request of the typst-editor is refused.');
+  if (GATEWAY_KEY && GATEWAY_KEY === EURO_OFFICE_KEY) {
+    console.error('mistral-services: LLM_EURO_OFFICE_KEY equals LLM_GATEWAY_KEY; every request counts as typst-editor. Set two different keys.');
+  }
   const models = MODELS.map((model) => (model.effort ? `${model.id} (${model.effort})` : model.id)).join(', ');
   const research = services.includes('web_search') ? `, research with ${SEARCH_MODEL}` : '';
   const offered = services.length ? `offering ${services.join(', ')} with ${models}${research}` : 'offering nothing (LLM_MISTRAL_API_KEY is not set)';
-  console.log(`mistral-services: ${offered}, listening on ${PORT}`);
+  const callers = APPLICATIONS.filter((application) => application.key).map((application) => application.name);
+  console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 
 // Stop at once: open answers are streams that would keep the server alive.

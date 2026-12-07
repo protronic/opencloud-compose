@@ -12,6 +12,9 @@
 # users only: the OpenCloud proxy checks the user and replaces the user's token
 # by LLM_GATEWAY_KEY (config/opencloud/proxy.yaml). No provider key and no
 # LLM_GATEWAY_KEY ever reaches a browser, and the CSP needs no entry.
+# Euro Office calls the container directly in the Docker network with its own
+# key (LLM_EURO_OFFICE_KEY) and may use requests to the model and the document
+# service; without that key Euro Office is switched off.
 # The container lets nothing else through, sets tools and reasoning effort
 # itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
 # nothing stored at Mistral (config/mistral-services/server.mjs).
@@ -38,6 +41,9 @@ services:
     environment:
       # the OpenCloud proxy fills it into the Authorization header of /llm/mistral/
       GATEWAY_KEY: ${LLM_GATEWAY_KEY:-}
+      # key of Euro Office, which calls http://mistral-services:8080/llm/mistral/
+      # directly in the Docker network; empty: Euro Office is switched off
+      EURO_OFFICE_KEY: ${LLM_EURO_OFFICE_KEY:-}
       MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
       MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
       MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}
