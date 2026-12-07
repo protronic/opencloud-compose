@@ -18,8 +18,10 @@
 # A second container, mistral-services, is the door to Mistral's own API, in
 # Mistral's format: requests to the model (/llm/mistral/v1/chat/completions),
 # the document service (/llm/mistral/v1/ocr) and requests the model may
-# research on the web for (/llm/mistral/v1/conversations). It lets nothing
-# else through, sets tools and reasoning effort itself, lets a request pick a
+# research on the web for (/llm/mistral/v1/conversations). With the research
+# it fetches images the result names (/llm/mistral/v1/web_image: only public
+# addresses, only PNG, JPEG, GIF and WebP), which the editor puts into
+# bilder/. It lets nothing else through, sets tools and reasoning effort itself, lets a request pick a
 # model only from LLM_MISTRAL_MODELS and has nothing stored at Mistral
 # (config/mistral-services/server.mjs). The typst-editor uses only this
 # container from web-app-typst's switch to Mistral's format on; the gateway

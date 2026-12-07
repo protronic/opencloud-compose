@@ -7,6 +7,12 @@
 //   web_search  research on the web               POST {prefix}/v1/conversations
 //               (conversations API), always with the search model: the
 //               editor takes the result as context for the picked model
+//   web_images  an image the research names       POST {prefix}/v1/web_image
+//               ({"url": "https://…"}), fetched here because the browser may
+//               not read other sites; on with web_search. Only public
+//               addresses on ports 80/443, only PNG, JPEG, GIF or WebP, at
+//               most MAX_IMAGE bytes. A page instead of an image gives its
+//               preview image (og:image).
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
 // The browser talks to it with Mistral's SDK; this service decides what passes:
@@ -23,7 +29,10 @@
 //
 // No dependencies: Node's own http server and fetch. Bodies are never logged.
 import {createHash, timingSafeEqual} from 'node:crypto';
-import {createServer} from 'node:http';
+import {lookup} from 'node:dns';
+import {createServer, request as httpRequest} from 'node:http';
+import {request as httpsRequest} from 'node:https';
+import {BlockList, isIP} from 'node:net';
 
 const env = process.env;
 const PORT = Number(env.PORT || 8080);
@@ -67,9 +76,13 @@ const WEB_SEARCH = !/^(|false|0|no|off)$/i.test((env.MISTRAL_WEB_SEARCH ?? 'true
 const MAX_TOKENS = Math.max(0, Math.floor(Number(env.MISTRAL_MAX_TOKENS || 0))) || 0;
 // Limit for the bytes of a request (images and PDFs go along as Base64).
 const MAX_BODY = Number(env.MAX_BODY_BYTES || 40 * 1024 * 1024);
+// Limit for the bytes of an image from the web.
+const MAX_IMAGE = Number(env.MAX_IMAGE_BYTES || 15 * 1024 * 1024);
 
 /** What this service offers with the present configuration. */
-const services = !MISTRAL_KEY ? [] : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search'] : [])];
+const services = !MISTRAL_KEY
+  ? []
+  : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : [])];
 
 class Refusal extends Error {
   constructor(status, message) {
@@ -227,6 +240,176 @@ async function forward(req, res, route) {
   res.end();
 }
 
+// --- Images from the web ------------------------------------------------------
+
+// Addresses an image is never fetched from: this host, its networks and
+// everything that is not a public unicast address.
+const BLOCKED = new BlockList();
+for (const [network, prefix] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) {
+  BLOCKED.addSubnet(network, prefix, 'ipv4');
+}
+for (const [network, prefix] of [
+  // IPv4-mapped addresses (::ffff:a.b.c.d) BlockList checks against the IPv4 rules above.
+  ['::', 127], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 23],
+  ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+]) {
+  BLOCKED.addSubnet(network, prefix, 'ipv6');
+}
+
+function publicAddress(address) {
+  const family = isIP(address);
+  return family !== 0 && !BLOCKED.check(address, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+/** Name resolution for the fetch: refuses a name that leads to an address that is not public. */
+function publicLookup(hostname, options, callback) {
+  lookup(hostname, {...options, all: true}, (err, addresses) => {
+    if (err) return callback(err);
+    const blocked = addresses.find((entry) => !publicAddress(entry.address));
+    if (blocked || !addresses.length) {
+      return callback(Object.assign(new Error(`${hostname} is not a public address`), {code: 'ENOTPUBLIC'}));
+    }
+    if (options?.all) return callback(null, addresses);
+    callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+
+/** The address as it may be fetched, or a refusal. */
+function webAddress(value) {
+  let url;
+  try {
+    url = new URL(String(value ?? ''));
+  } catch {
+    throw new Refusal(400, 'url must be an address on the web');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Refusal(400, 'url must be http or https');
+  if (url.username || url.password) throw new Refusal(400, 'url must not carry a login');
+  if (url.port && !['80', '443'].includes(url.port)) throw new Refusal(400, 'url must use the ports 80 or 443');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (isIP(host) && !publicAddress(host)) throw new Refusal(403, `${host} is not a public address`);
+  if (/^(localhost|.*\.(localhost|local|internal|lan|home\.arpa))$/i.test(host)) throw new Refusal(403, `${host} is not a public address`);
+  return url;
+}
+
+const IMAGE_TYPES = [
+  {type: 'image/png', test: (b) => b.length > 8 && b.readUInt32BE(0) === 0x89504e47},
+  {type: 'image/jpeg', test: (b) => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff},
+  {type: 'image/gif', test: (b) => b.length > 6 && /^GIF8[79]a$/.test(b.subarray(0, 6).toString('latin1'))},
+  {
+    type: 'image/webp',
+    test: (b) => b.length > 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+  },
+];
+
+/** One GET without following redirects: status, headers and at most `limit` bytes of the body. */
+function getOnce(url, limit, signal) {
+  return new Promise((resolve, reject) => {
+    const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
+      url,
+      {
+        method: 'GET',
+        lookup: publicLookup,
+        signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; mistral-services image fetch)',
+          Accept: 'image/png,image/jpeg,image/gif,image/webp,text/html;q=0.5',
+        },
+      },
+      (response) => {
+        const chunks = [];
+        let size = 0;
+        response.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > limit) {
+            response.destroy();
+            reject(new Refusal(413, `the image is larger than ${Math.round(MAX_IMAGE / 1024 / 1024)} MB`));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        response.on('end', () => resolve({status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks)}));
+        response.on('error', reject);
+      },
+    );
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+/** The preview image a page names (og:image, twitter:image). */
+function previewImage(html, base) {
+  for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
+    const attribute = (name) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)?.slice(1).find((v) => v !== undefined);
+    const key = (attribute('property') ?? attribute('name') ?? '').toLowerCase();
+    const content = attribute('content');
+    if (content && ['og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image'].includes(key)) {
+      try {
+        return new URL(content.replace(/&amp;/g, '&').trim(), base);
+      } catch {
+        // Not an address; look further.
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Fetches an image from the web: redirects and the preview image of a page followed, every address checked. */
+async function fetchImage(start, signal) {
+  let url = start;
+  let page = false;
+  for (let hop = 0; hop < 6; hop++) {
+    let answer;
+    try {
+      answer = await getOnce(url, MAX_IMAGE, signal);
+    } catch (err) {
+      if (err instanceof Refusal || signal.aborted) throw err;
+      if (err?.code === 'ENOTPUBLIC') throw new Refusal(403, err.message);
+      throw new Refusal(502, `${url.host} is not reachable: ${err?.code ?? err?.message ?? err}`);
+    }
+    if (answer.status >= 300 && answer.status < 400 && answer.headers.location) {
+      url = webAddress(new URL(answer.headers.location, url).href);
+      continue;
+    }
+    if (answer.status !== 200) throw new Refusal(502, `${url.host} answers with status ${answer.status}`);
+    const image = IMAGE_TYPES.find((entry) => entry.test(answer.body));
+    if (image) return {type: image.type, body: answer.body, url: url.href};
+    const html = /html/i.test(String(answer.headers['content-type'] ?? '')) ? answer.body.toString('utf8') : '';
+    const preview = !page && html ? previewImage(html, url) : undefined;
+    if (!preview) throw new Refusal(415, 'the address is no PNG, JPEG, GIF or WebP image');
+    page = true;
+    url = webAddress(preview.href);
+  }
+  throw new Refusal(502, 'too many redirects');
+}
+
+/** POST /v1/web_image {"url": "…"}: the image itself as the answer. */
+async function webImage(req, res) {
+  const {url} = object(await readJson(req));
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 30_000);
+  res.on('close', () => abort.abort());
+  try {
+    const image = await fetchImage(webAddress(url), abort.signal);
+    res.writeHead(200, {
+      'Content-Type': image.type,
+      'Content-Length': image.body.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Location': image.url,
+    });
+    res.end(image.body);
+  } catch (err) {
+    if (abort.signal.aborted && !res.writableEnded && !(err instanceof Refusal)) throw new Refusal(504, 'the image took too long');
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handle(req, res) {
   const path = (req.url ?? '').split('?')[0];
   if (req.method === 'GET' && path === '/healthz') return send(res, 200, {status: 'ok'});
@@ -242,6 +425,10 @@ async function handle(req, res) {
       ...(WEB_SEARCH ? {search_model: SEARCH_MODEL} : {}),
       ...(MAX_TOKENS ? {max_tokens: MAX_TOKENS} : {}),
     });
+  }
+  if (endpoint === 'POST /v1/web_image') {
+    if (!services.includes('web_images')) return refuse(res, 404, 'web_images is not offered');
+    return webImage(req, res);
   }
   const route = ROUTES[endpoint];
   if (!route) return refuse(res, 404, 'not found');
