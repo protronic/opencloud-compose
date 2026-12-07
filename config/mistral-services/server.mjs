@@ -1,4 +1,4 @@
-// Mistral services (ai/llm-gateway.yml): the door to Mistral's own API for the
+// Mistral services (ai/mistral-services.yml): the door to Mistral's own API for the
 // applications of this server, first of all the assistant of the typst-editor.
 // Three services, each in Mistral's format:
 //   chat        a request to the model            POST {prefix}/v1/chat/completions

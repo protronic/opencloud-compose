@@ -1,0 +1,71 @@
+---
+# Mistral services for the AI assistant of the typst-editor web extension.
+# The container mistral-services is the one door to Mistral's API (EU), in
+# Mistral's format; it holds the provider key on the server. It offers
+# requests to the model (/llm/mistral/v1/chat/completions), the document
+# service (/llm/mistral/v1/ocr: PDFs and scans become Markdown with tables,
+# plus their images) and requests the model may research on the web for
+# (/llm/mistral/v1/conversations). With the research it fetches images the
+# result names (/llm/mistral/v1/web_image: only public addresses, only PNG,
+# JPEG, GIF and WebP), which the editor puts into bilder/.
+# Browsers reach it under /llm/mistral/ on the OpenCloud domain, logged-in
+# users only: the OpenCloud proxy checks the user and replaces the user's token
+# by LLM_GATEWAY_KEY (config/opencloud/proxy.yaml). No provider key and no
+# LLM_GATEWAY_KEY ever reaches a browser, and the CSP needs no entry.
+# The container lets nothing else through, sets tools and reasoning effort
+# itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
+# nothing stored at Mistral (config/mistral-services/server.mjs).
+services:
+  opencloud:
+    environment:
+      # filled into the Authorization header of the /llm/mistral/ route in proxy.yaml
+      LLM_GATEWAY_KEY: ${LLM_GATEWAY_KEY:-}
+    volumes:
+      # the /llm/mistral/ route is configured in the proxy
+      - ./config/opencloud/proxy.yaml:/etc/opencloud/proxy.yaml
+  mistral-services:
+    image: ${MISTRAL_SERVICES_DOCKER_IMAGE:-node}:${MISTRAL_SERVICES_DOCKER_TAG:-24.23.0-alpine}
+    networks:
+      opencloud-net:
+    # One file without dependencies; the image only brings Node.
+    command: ["node", "/etc/mistral-services/server.mjs"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # the OpenCloud proxy fills it into the Authorization header of /llm/mistral/
+      GATEWAY_KEY: ${LLM_GATEWAY_KEY:-}
+      MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
+      MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
+      MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}
+      # models the editor offers for choice, "id:effort" each; the first is the
+      # default. Empty: only MISTRAL_MODEL
+      MISTRAL_MODELS: ${LLM_MISTRAL_MODELS:-}
+      # limit for the tokens of an answer; empty: none
+      MISTRAL_MAX_TOKENS: ${LLM_MISTRAL_MAX_TOKENS:-}
+      # document service (OCR); set to empty it is switched off
+      MISTRAL_OCR_MODEL: ${LLM_MISTRAL_OCR_MODEL-mistral-ocr-latest}
+      MISTRAL_WEB_SEARCH: ${LLM_MISTRAL_WEB_SEARCH:-true}
+      # the model that researches on the web; empty: mistral-large-latest
+      MISTRAL_SEARCH_MODEL: ${LLM_MISTRAL_SEARCH_MODEL:-}
+    # server.mjs is mounted and read once at start: after a git pull that
+    # changes it, `docker compose up -d` leaves the container as it is, so run
+    # `docker compose restart mistral-services`.
+    volumes:
+      - ./config/mistral-services/server.mjs:/etc/mistral-services/server.mjs:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
