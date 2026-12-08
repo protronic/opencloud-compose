@@ -25,6 +25,26 @@ const mistral = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   received.push({method: req.method, path: req.url, authorization: req.headers.authorization, body});
+  // A model that reasons: thoughts and text as chunks, an event cut in the middle of a character.
+  if (body.messages?.[0]?.content === 'reason') {
+    const thought = {type: 'thinking', thinking: [{type: 'text', text: 'hm'}]};
+    if (!body.stream) {
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({choices: [{message: {role: 'assistant', content: [thought, {type: 'text', text: 'Grüße'}]}}]}));
+      return;
+    }
+    res.writeHead(200, {'Content-Type': 'text/event-stream'});
+    const events = Buffer.from(
+      `data: ${JSON.stringify({choices: [{delta: {content: [thought]}}]})}\n\n` +
+        `data: ${JSON.stringify({choices: [{delta: {content: [{type: 'text', text: 'Grü'}]}}]})}\n\n` +
+        `data: ${JSON.stringify({choices: [{delta: {content: 'ße'}}]})}\n\ndata: [DONE]\n\n`,
+    );
+    const cut = events.indexOf('ü') + 1;
+    res.write(events.subarray(0, cut));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    res.end(events.subarray(cut));
+    return;
+  }
   if (body.stream) {
     res.writeHead(200, {'Content-Type': 'text/event-stream'});
     res.write('data: {"choices":[{"delta":{"content":"one"}}]}\n\n');
@@ -295,6 +315,27 @@ test('a stream is handed on as it arrives', async () => {
     for (let part = await reader.read(); !part.done; part = await reader.read()) rest += decoder.decode(part.value);
     assert.equal(rest, 'data: {"choices":[{"delta":{"content":"two"}}]}\n\ndata: [DONE]\n\n');
   }
+});
+
+test('euro-office gets the content as plain text, without the thoughts; the editor gets it as Mistral sends it', async () => {
+  const body = {messages: [{role: 'user', content: 'reason'}]};
+  const contents = (text) =>
+    text
+      .split('\n')
+      .filter((line) => line.startsWith('data: {'))
+      .map((line) => JSON.parse(line.slice(6)).choices[0].delta.content);
+
+  const office = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {...body, stream: true}});
+  const text = await office.text();
+  assert.deepEqual(contents(text), ['', 'Grü', 'ße']);
+  assert.ok(text.endsWith('data: [DONE]\n\n'));
+  const whole = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body});
+  assert.equal((await whole.json()).choices[0].message.content, 'Grüße');
+
+  const editor = await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body: {...body, stream: true}});
+  assert.equal(contents(await editor.text())[0][0].type, 'thinking');
+  const editorWhole = await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body});
+  assert.equal((await editorWhole.json()).choices[0].message.content[0].type, 'thinking');
 });
 
 test('other endpoints stay closed', async () => {

@@ -96,7 +96,8 @@ const services = !MISTRAL_KEY
  */
 const APPLICATIONS = [
   {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images']},
-  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr']},
+  // plainText: the AI plugin of Euro Office appends `content` as a string.
+  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr'], plainText: true},
 ];
 
 class Refusal extends Error {
@@ -224,7 +225,58 @@ async function readJson(req) {
   }
 }
 
-async function forward(req, res, route) {
+/**
+ * A model that reasons answers with `content` as a list of chunks: its
+ * thoughts ({type: 'thinking'}) and the text. For an application that only
+ * reads a string (it would show "[object Object]") the text is joined and the
+ * thoughts are left out.
+ */
+function plainContent(message) {
+  if (Array.isArray(message?.content)) {
+    message.content = message.content.map((chunk) => (chunk?.type === 'text' && typeof chunk.text === 'string' ? chunk.text : '')).join('');
+  }
+}
+
+/** A chat completion or one event of its stream, as JSON text, with plain content. What is not JSON stays as it is. */
+function plainAnswer(text) {
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (!Array.isArray(answer?.choices)) return text;
+  for (const choice of answer.choices) {
+    plainContent(choice?.message);
+    plainContent(choice?.delta);
+  }
+  return JSON.stringify(answer);
+}
+
+/** Hands a chat completion on with plain content: a stream event by event as it arrives, else the whole answer. */
+async function forwardPlain(upstream, res) {
+  const decoder = new TextDecoder();
+  if (!/^text\/event-stream/i.test(upstream.headers.get('content-type') ?? '')) {
+    let text = '';
+    for await (const chunk of upstream.body ?? []) text += decoder.decode(chunk, {stream: true});
+    res.write(plainAnswer(text + decoder.decode()));
+    return;
+  }
+  const line = (text) => {
+    const data = /^data: ?(.*?)(\r?)$/.exec(text);
+    return data && data[1] !== '[DONE]' ? `data: ${plainAnswer(data[1])}${data[2]}` : text;
+  };
+  let rest = '';
+  for await (const chunk of upstream.body ?? []) {
+    const lines = (rest + decoder.decode(chunk, {stream: true})).split('\n');
+    rest = lines.pop();
+    if (lines.length) res.write(lines.map((text) => `${line(text)}\n`).join(''));
+  }
+  rest += decoder.decode();
+  if (rest) res.write(line(rest));
+}
+
+async function forward(req, res, route, application) {
   const body = route.body(await readJson(req));
   // The browser gave up (closed dialog, "Abbrechen"): stop the request at Mistral too.
   const abort = new AbortController();
@@ -254,7 +306,8 @@ async function forward(req, res, route) {
     'X-Accel-Buffering': 'no',
   });
   try {
-    for await (const chunk of upstream.body ?? []) res.write(chunk);
+    if (application.plainText && route.service === 'chat' && upstream.ok) await forwardPlain(upstream, res);
+    else for await (const chunk of upstream.body ?? []) res.write(chunk);
   } catch {
     // Cut by either side; whatever arrived was handed on.
   }
@@ -462,7 +515,7 @@ async function handle(req, res) {
   if (!route) return refuse(res, 404, 'not found');
   open(route.service);
   if (!services.includes(route.service)) return refuse(res, 404, `${route.service} is not offered`);
-  await forward(req, res, route);
+  await forward(req, res, route, application);
 }
 
 const server = createServer((req, res) => {
