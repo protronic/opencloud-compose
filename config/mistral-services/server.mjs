@@ -25,6 +25,15 @@
 //               url, snippet}]}, few and short. Nothing of it goes to Mistral
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
+// Limit (MISTRAL_RPM): the requests an application may send in a minute, over
+// all its users; what goes beyond gets 429 with Retry-After (see admit).
+// Counters (GET /metrics, Prometheus text format, outside {prefix}, so the
+// OpenCloud proxy does not hand them out; reachable in the Docker network
+// only): requests, their duration and the refused ones by application, service
+// and status, and from Mistral's answers the tokens by model, the pages of the
+// document service and the searches (see METRICS). No contents, no users and
+// no search terms are in them.
+//
 // Tools of the server (SERVER_TOOLS): with a chat request of an application
 // they are open to, the model also gets tools this service runs itself, first
 // web_search (the search of this server) for Euro Office, whose plugin does not
@@ -150,6 +159,15 @@ const EURO_OFFICE_SKILLS = !/^(false|0|no|off)$/i.test((env.EURO_OFFICE_SKILLS ?
 const TOOL_ROUNDS = limitOf(env.TOOL_ROUNDS, 5);
 const TOOL_SEARCHES = limitOf(env.TOOL_SEARCHES, 5);
 const TOOL_SKILLS = 3;
+// Limit for the requests of one application in a minute (RATE_WINDOW), over
+// all its users. Empty or 0: none.
+const RPM = limitOf(env.MISTRAL_RPM, 0);
+const RATE_WINDOW = Number(env.RATE_WINDOW_MS || 60_000);
+// The services the limit counts: those that go to Mistral or to the search.
+// A request with tools of the server counts once, whatever rounds it takes.
+const LIMITED = ['chat', 'ocr', 'web_search', 'search'];
+// Bytes of an answer that is no stream kept to read its usage; a longer one is not counted.
+const USAGE_ANSWER = 64 * 1024 * 1024;
 // Limits for the catalog of the skills in a request, so that it stays a short
 // paragraph: the skills named (the first by name) and the characters of a
 // description.
@@ -270,10 +288,117 @@ const services = [
 ];
 
 class Refusal extends Error {
-  constructor(status, message) {
+  constructor(status, message, headers) {
     super(message);
     this.status = status;
+    this.headers = headers;
   }
+}
+
+// --- Limit and counters ---------------------------------------------------------
+
+// The times of the requests let through in the last RATE_WINDOW, by application.
+const admitted = new Map();
+
+/** Counts the request against the limit of the application; over it, a refusal with 429 and the seconds to wait. */
+function admit(application, service) {
+  if (!RPM || !LIMITED.includes(service)) return;
+  const now = Date.now();
+  const times = (admitted.get(application.name) ?? []).filter((time) => time > now - RATE_WINDOW);
+  admitted.set(application.name, times);
+  if (times.length >= RPM) {
+    count('rejected', {application: application.name, service}, 1);
+    const wait = Math.max(1, Math.ceil((times[0] + RATE_WINDOW - now) / 1000));
+    throw new Refusal(429, `the limit of ${RPM} requests a minute for ${application.name} is reached; try again in ${wait} s`, {'Retry-After': String(wait)});
+  }
+  times.push(now);
+}
+
+/**
+ * The counters of GET /metrics: the name in Prometheus and what it says. The
+ * labels are names this service sets itself (application, service, status,
+ * model of the configuration), never anything of a request.
+ */
+const METRICS = {
+  requests: ['mistral_services_requests_total', 'Requests by application, service and HTTP status of the answer.'],
+  seconds: ['mistral_services_request_duration_seconds_total', 'Seconds the requests took, by application, service and status.'],
+  rejected: ['mistral_services_rejected_total', 'Requests refused with 429 because of the limit for a minute (LLM_MISTRAL_RPM).'],
+  tokens: ['mistral_services_tokens_total', 'Tokens Mistral reports (usage), by model and direction (input, output).'],
+  pages: ['mistral_services_ocr_pages_total', 'Pages the document service of Mistral processed (usage_info.pages_processed).'],
+  searches: [
+    'mistral_services_searches_total',
+    'Searches: service web_search those Mistral reports for its web search (usage.connectors), search and chat those sent to the search of this server.',
+  ],
+};
+// Counter -> labels (as written in the output) -> value.
+const counted = new Map(Object.keys(METRICS).map((name) => [name, new Map()]));
+
+/** Adds `value` to a counter; what is no positive number (an answer that does not report it) adds nothing. */
+function count(name, labels, value) {
+  if (!Number.isFinite(value) || value <= 0) return;
+  const key = Object.entries(labels)
+    .map(([label, text]) => `${label}="${String(text).replace(/[\\"\n]/g, (sign) => (sign === '\n' ? '\\n' : `\\${sign}`))}"`)
+    .join(',');
+  const values = counted.get(name);
+  values.set(key, (values.get(key) ?? 0) + value);
+}
+
+/** The counters in the Prometheus text format. */
+function metrics() {
+  const lines = [];
+  for (const [name, [metric, help]] of Object.entries(METRICS)) {
+    lines.push(`# HELP ${metric} ${help}`, `# TYPE ${metric} counter`);
+    for (const [labels, value] of counted.get(name)) lines.push(`${metric}{${labels}} ${value}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * Counts what an answer of Mistral (or one event of a stream) reports: the
+ * tokens (`usage`), the searches of Mistral's web search (`usage.connectors`)
+ * and the pages of the document service (`usage_info`). `labels`: application,
+ * service and the model this service set for the request.
+ */
+function countUsage(answer, {application, service, model}) {
+  const usage = answer?.usage;
+  if (usage && typeof usage === 'object') {
+    count('tokens', {application, service, model, direction: 'input'}, usage.prompt_tokens);
+    count('tokens', {application, service, model, direction: 'output'}, usage.completion_tokens);
+    count('searches', {application, service}, usage.connectors?.web_search);
+  }
+  count('pages', {application, model}, answer?.usage_info?.pages_processed);
+}
+
+/**
+ * The chunks of an answer of Mistral, handed on as they arrive, unchanged;
+ * along the way its usage is read and counted: in a stream from the events
+ * that carry one (the last), else from the whole answer at its end.
+ */
+async function* metered(upstream, labels) {
+  const stream = /^text\/event-stream/i.test(upstream.headers.get('content-type') ?? '');
+  const decoder = new TextDecoder();
+  let rest = '';
+  const read = (text) => {
+    if (!text.includes('"usage')) return;
+    try {
+      countUsage(JSON.parse(text), labels);
+    } catch {
+      // Not JSON: nothing to count.
+    }
+  };
+  const event = (line) => read(/^data: ?(.*?)\r?$/.exec(line)?.[1] ?? '');
+  for await (const chunk of upstream.body ?? []) {
+    if (rest !== undefined) {
+      rest += decoder.decode(chunk, {stream: true});
+      if (stream) {
+        const lines = rest.split('\n');
+        rest = lines.pop();
+        lines.forEach(event);
+      } else if (rest.length > USAGE_ANSWER) rest = undefined;
+    }
+    yield chunk;
+  }
+  if (rest !== undefined) (stream ? event : read)(rest + decoder.decode());
 }
 
 // The rules for the bodies: what the caller may choose is copied field by
@@ -333,9 +458,10 @@ const SERVER_TOOLS = [
     applications: EURO_OFFICE_WEB_SEARCH ? ['euro-office'] : [],
     offered: Boolean(SEARCH_URL),
     limit: TOOL_SEARCHES,
-    run: async ({query}, signal) => {
+    run: async ({query}, signal, application) => {
       const terms = clip(query, SEARCH_QUERY);
       if (!terms) throw new Refusal(400, 'query must be a text');
+      count('searches', {application: application.name, service: 'chat'}, 1);
       return {results: await webSearch(terms, signal)};
     },
   },
@@ -436,15 +562,15 @@ const ROUTES = {
   'POST /v1/conversations': {service: 'web_search', path: '/v1/conversations', body: conversationRequest},
 };
 
-function send(res, status, body) {
+function send(res, status, body, headers = {}) {
   const text = JSON.stringify(body);
-  res.writeHead(status, {'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text)});
+  res.writeHead(status, {'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), ...headers});
   res.end(text);
 }
 
 /** An error in the shape of Mistral's API, so the SDK in the browser reads it like one of Mistral. */
-function refuse(res, status, message) {
-  send(res, status, {object: 'error', message, type: 'mistral_services_error', code: status});
+function refuse(res, status, message, headers) {
+  send(res, status, {object: 'error', message, type: 'mistral_services_error', code: status}, headers);
 }
 
 /** The application whose key the request presents, or undefined. Every key is compared, each in constant time. */
@@ -502,12 +628,12 @@ function plainAnswer(text) {
   return JSON.stringify(answer);
 }
 
-/** Hands a chat completion on with plain content: a stream event by event as it arrives, else the whole answer. */
-async function forwardPlain(upstream, res) {
+/** Hands a chat completion on with plain content: a stream event by event as it arrives, else the whole answer. `chunks`: its body. */
+async function forwardPlain(upstream, res, chunks) {
   const decoder = new TextDecoder();
   if (!/^text\/event-stream/i.test(upstream.headers.get('content-type') ?? '')) {
     let text = '';
-    for await (const chunk of upstream.body ?? []) text += decoder.decode(chunk, {stream: true});
+    for await (const chunk of chunks) text += decoder.decode(chunk, {stream: true});
     res.write(plainAnswer(text + decoder.decode()));
     return;
   }
@@ -516,7 +642,7 @@ async function forwardPlain(upstream, res) {
     return data && data[1] !== '[DONE]' ? `data: ${plainAnswer(data[1])}${data[2]}` : text;
   };
   let rest = '';
-  for await (const chunk of upstream.body ?? []) {
+  for await (const chunk of chunks) {
     const lines = (rest + decoder.decode(chunk, {stream: true})).split('\n');
     rest = lines.pop();
     if (lines.length) res.write(lines.map((text) => `${line(text)}\n`).join(''));
@@ -562,7 +688,9 @@ async function forward(req, res, route, application) {
     if (!res.writableFinished) abort.abort();
   });
   const tools = route.service === 'chat' ? serverTools(application) : [];
-  if (tools.length) return chatWithTools(res, body, application, tools, abort.signal);
+  // For the counters of what Mistral reports.
+  const labels = {application: application.name, service: route.service, model: body.model};
+  if (tools.length) return chatWithTools(res, body, application, tools, abort.signal, labels);
   let upstream;
   try {
     upstream = await ask(route.path, body, abort.signal);
@@ -572,8 +700,9 @@ async function forward(req, res, route, application) {
   }
   res.writeHead(upstream.status, head(upstream));
   try {
-    if (application.plainText && route.service === 'chat' && upstream.ok) await forwardPlain(upstream, res);
-    else for await (const chunk of upstream.body ?? []) res.write(chunk);
+    const chunks = upstream.ok ? metered(upstream, labels) : (upstream.body ?? []);
+    if (application.plainText && route.service === 'chat' && upstream.ok) await forwardPlain(upstream, res, chunks);
+    else for await (const chunk of chunks) res.write(chunk);
   } catch {
     // Cut by either side; whatever arrived was handed on.
   }
@@ -649,7 +778,7 @@ function withoutCalls(choice, final) {
  * model and `release`, which hands the answer to the caller (`strip`: without
  * its tool calls).
  */
-async function wholeTurn(upstream, res, plain) {
+async function wholeTurn(upstream, res, plain, labels) {
   const decoder = new TextDecoder();
   let text = '';
   for await (const chunk of upstream.body ?? []) text += decoder.decode(chunk, {stream: true});
@@ -660,6 +789,7 @@ async function wholeTurn(upstream, res, plain) {
   } catch {
     // Handed on as it is.
   }
+  countUsage(answer, labels);
   return {
     message: answer?.choices?.[0]?.message,
     keep() {},
@@ -683,7 +813,7 @@ async function wholeTurn(upstream, res, plain) {
  * of the server), `release` hands on what is held back and ends the stream
  * (`strip`: without the tool calls).
  */
-async function streamedTurn(upstream, res, plain) {
+async function streamedTurn(upstream, res, plain, labels) {
   const write = (data) => res.write(`data: ${plain ? plainAnswer(data) : data}\n\n`);
   const message = {role: 'assistant', content: '', tool_calls: []};
   const held = [];
@@ -697,6 +827,7 @@ async function streamedTurn(upstream, res, plain) {
     } catch {
       return;
     }
+    countUsage(parsed, labels);
     const choice = parsed?.choices?.[0];
     message.content += contentText(choice?.delta?.content);
     for (const part of choice?.delta?.tool_calls ?? []) collectCall(message.tool_calls, part);
@@ -756,8 +887,12 @@ async function streamedTurn(upstream, res, plain) {
  * TOOL_SEARCHES, load_skill: TOOL_SKILLS), further calls get an error as the
  * result.
  * A caller that gives up stops the request at Mistral and the running tools.
+ *
+ * For the limit and the counter of the requests all rounds are one request of
+ * the caller; the tokens of every round are counted (`labels`), as Mistral
+ * bills them.
  */
-async function chatWithTools(res, body, application, tools, signal) {
+async function chatWithTools(res, body, application, tools, signal, labels) {
   const messages = [...body.messages];
   const runs = new Map();
   // A caller that forces a tool call forces the first one; after a round of the server the model is free to answer.
@@ -775,7 +910,7 @@ async function chatWithTools(res, body, application, tools, signal) {
         break;
       }
       if (body.stream && !res.headersSent) res.writeHead(upstream.status, head(upstream));
-      const turn = await (body.stream ? streamedTurn : wholeTurn)(upstream, res, application.plainText);
+      const turn = await (body.stream ? streamedTurn : wholeTurn)(upstream, res, application.plainText, labels);
       const calls = Array.isArray(turn.message?.tool_calls) ? turn.message.tool_calls : [];
       const tool = (call) => tools.find((entry) => entry.name === call?.function?.name);
       const own = calls.some(tool);
@@ -1024,7 +1159,7 @@ async function webSearch(query, signal) {
 }
 
 /** POST /v1/search {"query": "…"}: the hits as {"results": [{title, url, snippet}]}. */
-async function search(req, res) {
+async function search(req, res, application) {
   const {query} = object(await readJson(req));
   const terms = typeof query === 'string' ? query.replace(/\s+/g, ' ').trim() : '';
   if (!terms) throw new Refusal(400, 'query must be a text');
@@ -1034,6 +1169,7 @@ async function search(req, res) {
   res.on('close', () => {
     if (!res.writableFinished) abort.abort();
   });
+  count('searches', {application: application.name, service: 'search'}, 1);
   let results;
   try {
     results = await webSearch(terms, abort.signal);
@@ -1047,12 +1183,18 @@ async function search(req, res) {
 async function handle(req, res) {
   const path = (req.url ?? '').split('?')[0];
   if (req.method === 'GET' && path === '/healthz') return send(res, 200, {status: 'ok'});
+  // Outside PREFIX: the OpenCloud proxy only hands on what is below it.
+  if (req.method === 'GET' && path === '/metrics') {
+    res.writeHead(200, {'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store'});
+    return res.end(metrics());
+  }
   if (!path.startsWith(`${PREFIX}/`)) return refuse(res, 404, 'not found');
   const application = authorized(req);
   if (!application) return refuse(res, 401, 'unauthorized');
-  // For the log line.
+  // For the log line and the counters.
   req.application = application.name;
   const open = (service) => {
+    req.service = service;
     if (!application.services.includes(service)) throw new Refusal(403, `${service} is not open to ${application.name}`);
   };
   const endpoint = `${req.method} ${path.slice(PREFIX.length)}`;
@@ -1074,7 +1216,8 @@ async function handle(req, res) {
   if (endpoint === 'POST /v1/search') {
     open('search');
     if (!services.includes('search')) return refuse(res, 404, 'search is not offered');
-    return search(req, res);
+    admit(application, 'search');
+    return search(req, res, application);
   }
   // The skills, as read at start: the list, and one with its text. The name
   // is only looked up among them, never used as a path.
@@ -1093,22 +1236,29 @@ async function handle(req, res) {
   if (!route) return refuse(res, 404, 'not found');
   open(route.service);
   if (!services.includes(route.service)) return refuse(res, 404, `${route.service} is not offered`);
+  admit(application, route.service);
   await forward(req, res, route, application);
 }
 
 const server = createServer((req, res) => {
   const started = Date.now();
   res.on('close', () => {
-    if (req.url !== '/healthz') {
+    if (!['/healthz', '/metrics'].includes(req.url)) {
       // The application the key stands for; "-" when the request presented none.
       console.log(`${req.method} ${(req.url ?? '').split('?')[0]} ${res.statusCode} ${Date.now() - started}ms ${req.application ?? '-'}`);
+    }
+    // Requests of an application for one of the services; the rest (no key, unknown endpoints) is in the log only.
+    if (req.application && req.service) {
+      const labels = {application: req.application, service: req.service, status: res.statusCode};
+      count('requests', labels, 1);
+      count('seconds', labels, (Date.now() - started) / 1000);
     }
   });
   handle(req, res).catch((err) => {
     const status = err instanceof Refusal ? err.status : 500;
     if (!(err instanceof Refusal)) console.error(`error: ${err?.message ?? err}`);
     if (res.headersSent) res.end();
-    else refuse(res, status, err instanceof Refusal ? err.message : 'internal error');
+    else refuse(res, status, err instanceof Refusal ? err.message : 'internal error', err instanceof Refusal ? err.headers : undefined);
   });
 });
 
@@ -1135,6 +1285,7 @@ server.listen(PORT, () => {
       console.log(`mistral-services: skills for ${application.name}: ${names.join(', ')}${cut}`);
     }
   }
+  if (RPM) console.log(`mistral-services: at most ${RPM} requests a minute for each application`);
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 

@@ -26,6 +26,12 @@
 # The skills reach Euro Office the same way: its requests carry the catalog of
 # the skills released for it (names and descriptions), and the model loads the
 # text of one with a tool load_skill (LLM_EURO_OFFICE_SKILLS).
+# The requests of each application in a minute can be limited
+# (LLM_MISTRAL_RPM). The container counts requests, tokens, pages of the
+# document service and searches, without contents, and hands the counters out
+# in the Prometheus text format under http://mistral-services:8080/metrics:
+# in the Docker network only, there is no published port, and the path is
+# outside /llm/mistral/, so the OpenCloud proxy does not hand it out.
 # The container lets nothing else through, sets tools and reasoning effort
 # itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
 # nothing stored at Mistral (config/mistral-services/server.mjs).
@@ -68,6 +74,8 @@ services:
       # and searches among them; empty: 5 each
       TOOL_ROUNDS: ${LLM_TOOL_ROUNDS:-}
       TOOL_SEARCHES: ${LLM_TOOL_SEARCHES:-}
+      # limit for the requests of each application in a minute; empty: none
+      MISTRAL_RPM: ${LLM_MISTRAL_RPM:-}
       MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
       MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
       MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}

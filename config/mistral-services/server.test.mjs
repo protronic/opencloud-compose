@@ -25,6 +25,18 @@ const PROVIDER_KEY = 'test-key-of-the-provider';
 /** What the mock of Mistral received, and what it answers to a stream. */
 const received = [];
 let streamGate;
+/** Set by a test: the mock reports usage as Mistral does (see usageOf). */
+let reportUsage = false;
+
+/** What Mistral reports with an answer of the endpoint: tokens, searches of its web search, pages. */
+function usageOf(path) {
+  if (!reportUsage) return {};
+  if (path === '/v1/ocr') return {usage_info: {pages_processed: 3, doc_size_bytes: 4}};
+  if (path === '/v1/conversations') {
+    return {usage: {prompt_tokens: 20, completion_tokens: 30, total_tokens: 50, connector_tokens: 5, connectors: {web_search: 2}}};
+  }
+  return {usage: {prompt_tokens: 11, completion_tokens: 7, total_tokens: 18}};
+}
 
 const mistral = createServer(async (req, res) => {
   const chunks = [];
@@ -60,11 +72,18 @@ const mistral = createServer(async (req, res) => {
     // The second event only leaves once the test has read the first.
     await streamGate?.promise;
     res.write('data: {"choices":[{"delta":{"content":"two"}}]}\n\n');
+    // The usage comes with the last event, cut in two pieces.
+    if (reportUsage) {
+      const last = `data: ${JSON.stringify({choices: [], ...usageOf(req.url)})}\n\n`;
+      res.write(last.slice(0, 30));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      res.write(last.slice(30));
+    }
     res.end('data: [DONE]\n\n');
     return;
   }
   res.writeHead(200, {'Content-Type': 'application/json'});
-  res.end(JSON.stringify({id: 'mock', path: req.url}));
+  res.end(JSON.stringify({id: 'mock', path: req.url, ...usageOf(req.url)}));
 });
 
 /** The requests of the tool scripts Mistral never answered and the caller gave up. */
@@ -119,7 +138,8 @@ function toolScript(script, body, res) {
     res.end(JSON.stringify({id: `round${round}`, choices: [{index: 0, message, finish_reason: finish}], usage}));
     return;
   }
-  const event = (delta, more = {}) => `data: ${JSON.stringify({id: `round${round}`, choices: [{index: 0, delta, ...more}]})}\n\n`;
+  // The usage stands next to the choices, as Mistral sends it.
+  const event = (delta, {usage, ...more} = {}) => `data: ${JSON.stringify({id: `round${round}`, choices: [{index: 0, delta, ...more}], ...(usage ? {usage} : {})})}\n\n`;
   res.writeHead(200, {'Content-Type': 'text/event-stream'});
   res.write(event({role: 'assistant', content: ''}));
   if (answer.content) res.write(event({content: answer.content}));
@@ -1085,7 +1105,7 @@ test('tools: the requests of the typst-editor stay as they are, with the search 
         text,
         `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {role: 'assistant', content: ''}}]})}\n\n` +
           `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {content: 'Let me look. '}}]})}\n\n` +
-          `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {content: '', tool_calls: [call00]}, finish_reason: 'tool_calls', usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}}]})}\n\n` +
+          `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {content: '', tool_calls: [call00]}, finish_reason: 'tool_calls'}], usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}})}\n\n` +
           'data: [DONE]\n\n',
       );
     } else {
@@ -1316,4 +1336,154 @@ test('skills for euro-office: the head names the applications; the catalog is li
   assert.equal(lines[0][1].length, 300);
   assert.equal(lines[1][1], 'Skill a02.');
   assert.ok(received.at(-1).body.messages[0].content.length < 1200);
+});
+
+// --- Limit and counters -----------------------------------------------------------
+
+/** GET /metrics at the root of the service, as the monitoring fetches it; `value` reads one counter (0 when it is not there). */
+async function metricsOf(service) {
+  const res = await fetch(new URL('/metrics', service.base));
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^text\/plain; version=0\.0\.4/);
+  const text = await res.text();
+  const value = (counter, labels = {}) => {
+    const line = `mistral_services_${counter}{${Object.entries(labels).map(([label, entry]) => `${label}="${entry}"`).join(',')}} `;
+    const found = text.split('\n').find((entry) => entry.startsWith(line));
+    return found ? Number(found.slice(line.length)) : 0;
+  };
+  return {text, value};
+}
+
+test('metrics: requests, tokens, pages and searches are counted, with and without streaming; the stream stays as it is', async () => {
+  const service = await start({SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`, EURO_OFFICE_KEY: OFFICE_KEY, MISTRAL_OCR_MODEL: 'ocr-model', MISTRAL_SEARCH_MODEL: 'search-model'});
+  const plain = await start({EURO_OFFICE_KEY: OFFICE_KEY, EURO_OFFICE_MODEL: 'office-model:'});
+  reportUsage = true;
+  after(() => (reportUsage = false));
+  streamGate = undefined;
+  const editor = {application: 'typst-editor', service: 'chat', model: 'mistral-large-latest'};
+  const secret = {messages: [{role: 'user', content: 'ganz-geheim'}]};
+
+  // Without streaming.
+  assert.deepEqual(await (await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: secret})).json(), {id: 'mock', path: '/v1/chat/completions', usage: {prompt_tokens: 11, completion_tokens: 7, total_tokens: 18}});
+  await logged(service, 'POST /llm/mistral/v1/chat/completions 200');
+  let {value} = await metricsOf(service);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'chat', status: 200}), 1);
+  assert.equal(value('tokens_total', {...editor, direction: 'input'}), 11);
+  assert.equal(value('tokens_total', {...editor, direction: 'output'}), 7);
+
+  // As a stream: the usage is read from the last event, the caller gets the stream unchanged.
+  const stream = await (await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: {...secret, stream: true}})).text();
+  assert.equal(
+    stream,
+    'data: {"choices":[{"delta":{"content":"one"}}]}\n\ndata: {"choices":[{"delta":{"content":"two"}}]}\n\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}\n\ndata: [DONE]\n\n',
+  );
+  // The document service: pages. Mistral's web search as a stream: tokens and the searches it reports.
+  assert.equal((await call(service, '/v1/ocr', {key: EDITOR_KEY, body: OCR})).status, 200);
+  await (await call(service, '/v1/conversations', {key: EDITOR_KEY, body: {inputs: 'streng-vertraulich', stream: true}})).text();
+  // The search of this server: once by the editor, once by the model for Euro Office (two rounds at Mistral, one request).
+  assert.equal((await call(service, '/v1/search', {key: EDITOR_KEY, body: {query: 'streng-vertraulich'}})).status, 200);
+  for (const more of [{}, {stream: true}]) {
+    assert.equal((await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('once', more)})).status, 200);
+  }
+  // Not counted as a service: no key, a wrong path. Counted with its status: a refusal.
+  assert.equal((await call(service, '/v1/chat/completions', {body: CHAT})).status, 401);
+  assert.equal((await call(service, '/v1/models', {key: EDITOR_KEY, method: 'GET'})).status, 404);
+  assert.equal((await call(service, '/v1/search', {key: OFFICE_KEY, body: {query: 'x'}})).status, 403);
+  assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: {}})).status, 400);
+  await logged(service, 'POST /llm/mistral/v1/chat/completions 400');
+
+  const metrics = await metricsOf(service);
+  ({value} = metrics);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'chat', status: 200}), 2);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'chat', status: 400}), 1);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'ocr', status: 200}), 1);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'web_search', status: 200}), 1);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'search', status: 200}), 1);
+  assert.equal(value('requests_total', {application: 'euro-office', service: 'search', status: 403}), 1);
+  // The rounds in between are no requests of the caller; their tokens count.
+  assert.equal(value('requests_total', {application: 'euro-office', service: 'chat', status: 200}), 2);
+  const office = {application: 'euro-office', service: 'chat', model: 'mistral-large-latest'};
+  assert.equal(value('tokens_total', {...office, direction: 'input'}), 4);
+  assert.equal(value('tokens_total', {...office, direction: 'output'}), 4);
+  assert.equal(value('tokens_total', {...editor, direction: 'input'}), 22);
+  assert.equal(value('tokens_total', {...editor, direction: 'output'}), 14);
+  const research = {application: 'typst-editor', service: 'web_search', model: 'search-model'};
+  assert.equal(value('tokens_total', {...research, direction: 'input'}), 20);
+  assert.equal(value('tokens_total', {...research, direction: 'output'}), 30);
+  assert.equal(value('ocr_pages_total', {application: 'typst-editor', model: 'ocr-model'}), 3);
+  assert.equal(value('searches_total', {application: 'typst-editor', service: 'web_search'}), 2);
+  assert.equal(value('searches_total', {application: 'typst-editor', service: 'search'}), 1);
+  assert.equal(value('searches_total', {application: 'euro-office', service: 'chat'}), 2);
+  // A chat answer reports no searches: none are counted for it.
+  assert.equal(value('searches_total', {application: 'typst-editor', service: 'chat'}), 0);
+  assert.ok(value('request_duration_seconds_total', {application: 'typst-editor', service: 'chat', status: 200}) > 0);
+  assert.equal(value('rejected_total', {application: 'typst-editor', service: 'chat'}), 0);
+  // Prometheus text format, and nothing of the requests in it: no contents, no terms, no keys.
+  for (const line of metrics.text.trimEnd().split('\n')) {
+    assert.match(line, /^(# (HELP|TYPE) mistral_services_\w+ .+|mistral_services_\w+\{(\w+="[\w.-]+",?)+\} [\d.e+-]+)$/);
+  }
+  assert.doesNotMatch(metrics.text + service.out + service.err, /geheim|vertraulich|tools:|Title 1|example\.org|test-key/);
+  assert.doesNotMatch(service.out, /\/metrics/);
+
+  // Euro Office without tools of the server: plain text, as a stream and whole.
+  for (const more of [{}, {stream: true}]) {
+    const res = await call(plain, '/v1/chat/completions', {key: OFFICE_KEY, body: {...CHAT, ...more}});
+    assert.match(await res.text(), /"usage":\{"prompt_tokens":11/);
+  }
+  const model = {application: 'euro-office', service: 'chat', model: 'office-model'};
+  assert.equal((await metricsOf(plain)).value('tokens_total', {...model, direction: 'input'}), 22);
+  assert.equal((await metricsOf(plain)).value('tokens_total', {...model, direction: 'output'}), 14);
+});
+
+test('metrics: not reachable below the prefix, where the OpenCloud proxy hands requests on', async () => {
+  assert.equal((await call(both, '/metrics', {method: 'GET'})).status, 401);
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) assert.equal((await call(both, '/metrics', {key, method: 'GET'})).status, 404);
+  assert.equal((await fetch(new URL('/metrics', both.base), {method: 'POST'})).status, 404);
+  // At the root, in the Docker network: without a key, as the monitoring fetches it.
+  assert.match((await metricsOf(both)).text, /^# HELP mistral_services_requests_total /);
+});
+
+test('limit: the requests of a minute are limited for each application; 429 with Retry-After, then it recovers', async () => {
+  const WINDOW = 1500;
+  const service = await start({MISTRAL_RPM: '2', RATE_WINDOW_MS: String(WINDOW), EURO_OFFICE_KEY: OFFICE_KEY, SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`});
+  assert.match(service.out, /at most 2 requests a minute for each application\n/);
+  const began = Date.now();
+  for (let n = 0; n < 2; n++) assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 200);
+  const asked = received.length;
+  // Over the limit, whatever the service: refused in the shape of Mistral's errors, nothing reaches Mistral.
+  for (const [path, body] of [['/v1/chat/completions', CHAT], ['/v1/ocr', OCR]]) {
+    const res = await call(service, path, {key: EDITOR_KEY, body});
+    assert.equal(res.status, 429);
+    const wait = Number(res.headers.get('retry-after'));
+    assert.ok(Number.isInteger(wait) && wait >= 1 && wait <= 2, `Retry-After ${res.headers.get('retry-after')}`);
+    const error = await res.json();
+    assert.deepEqual({...error, message: ''}, {object: 'error', message: '', type: 'mistral_services_error', code: 429});
+    assert.match(error.message, /^the limit of 2 requests a minute for typst-editor is reached; try again in \d s$/);
+  }
+  assert.equal(received.length, asked);
+  // What does not go to Mistral or the search is not limited.
+  assert.equal((await call(service, '/v1/services', {key: EDITOR_KEY, method: 'GET'})).status, 200);
+  // The other application has its own count. The rounds of the tool loop are one request.
+  assert.equal((await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('twice')})).status, 200);
+  assert.equal(received.length, asked + 3);
+  assert.equal((await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT})).status, 200);
+  if (Date.now() - began < WINDOW) assert.equal((await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT})).status, 429);
+
+  await logged(service, 'POST /llm/mistral/v1/ocr 429');
+  const {value} = await metricsOf(service);
+  assert.equal(value('rejected_total', {application: 'typst-editor', service: 'chat'}), 1);
+  assert.equal(value('rejected_total', {application: 'typst-editor', service: 'ocr'}), 1);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'chat', status: 429}), 1);
+  assert.equal(value('requests_total', {application: 'typst-editor', service: 'chat', status: 200}), 2);
+
+  // After the window the editor may ask again.
+  await new Promise((resolve) => setTimeout(resolve, WINDOW + 100 - (Date.now() - began)));
+  assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 200);
+});
+
+test('limit: without LLM_MISTRAL_RPM, or with a value that is no number, there is none', async () => {
+  const service = await start({MISTRAL_RPM: 'viele'});
+  assert.doesNotMatch(service.out, /requests a minute/);
+  for (let n = 0; n < 5; n++) assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 200);
 });
