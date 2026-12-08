@@ -233,6 +233,25 @@ test('euro-office: its own model and effort, whatever the request names', async 
   assert.equal(received.at(-1).body.model, 'model-a');
 });
 
+test('euro-office: the chat with tools is told that it cannot read images; other requests stay as they are', async () => {
+  const tools = [{type: 'function', function: {name: 'writeMacro', parameters: {}}}];
+  const system = {role: 'system', content: 'You are the assistant of the editor.'};
+  await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {messages: [system, ...CHAT.messages], tools}});
+  const [first, ...rest] = received.at(-1).body.messages;
+  assert.equal(first.role, 'system');
+  assert.match(first.content, /^You are the assistant of the editor\.\n\nImages, charts and drawings .* cannot be read in this chat/);
+  assert.deepEqual(rest, CHAT.messages);
+  // Without a system message the note becomes it.
+  await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {...CHAT, tools}});
+  assert.match(received.at(-1).body.messages[0].content, /^Images, charts and drawings/);
+  assert.deepEqual(received.at(-1).body.messages.slice(1), CHAT.messages);
+  // Without tools (context menu, "Image to Text") and for the editor nothing is added.
+  await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {messages: [system, ...CHAT.messages]}});
+  assert.deepEqual(received.at(-1).body.messages, [system, ...CHAT.messages]);
+  await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body: {...CHAT, tools}});
+  assert.deepEqual(received.at(-1).body.messages, CHAT.messages);
+});
+
 test('Euro Office switched off: its key, an empty and an unknown one get 401; the editor is not affected', async () => {
   assert.match(editorOnly.out, /open to typst-editor, listening/);
   for (const key of [OFFICE_KEY, '', undefined, 'unknown']) {
@@ -269,7 +288,8 @@ test('model, reasoning effort and tools are set by the server', async () => {
   };
   for (const key of [EDITOR_KEY, OFFICE_KEY]) {
     await call(both, '/v1/chat/completions', {key, body: asked});
-    assert.deepEqual(received.at(-1).body, {
+    // Euro Office gets its note for requests with tools in front (tested with its plugin above).
+    assert.deepEqual({...received.at(-1).body, messages: received.at(-1).body.messages.slice(key === OFFICE_KEY ? 1 : 0)}, {
       model: 'model-a',
       messages: CHAT.messages,
       stream: false,

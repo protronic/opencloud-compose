@@ -73,6 +73,16 @@ const DEFAULT_MODEL = MODELS[0];
 // The model of Euro Office, whose AI plugin offers no choice: one entry
 // `id:effort` like those of MISTRAL_MODELS. Empty: the default model.
 const EURO_OFFICE_MODEL = parseModels(env.EURO_OFFICE_MODEL)[0];
+// What the chat of Euro Office is told with every request that carries tools
+// (its agent). The plugin has no tool that hands over an image of the
+// document; without the note the model tries one macro after the other to
+// fetch it, until the plugin stops the turn. Requests without tools (the
+// context menu, "Image to Text" with the image itself) stay as they are.
+const EURO_OFFICE_AGENT_NOTE =
+  'Images, charts and drawings in the document cannot be read in this chat: no tool returns their content, ' +
+  'and a macro cannot hand over an image, its data or a blob either. Never try to fetch or inspect an image with tools or macros. ' +
+  'When the user asks about an image, say so at once and tell them to select the image and use the AI entry of its context menu: ' +
+  '"Image to Text" ("Bild zu Text") describes it, "OCR" reads the text on it.';
 // The model that researches on the web, whatever a request names. Not every
 // model Mistral hosts can (GLM-5.4: "does not support builtin connectors").
 const SEARCH_MODEL = env.MISTRAL_SEARCH_MODEL || 'mistral-large-latest';
@@ -100,7 +110,14 @@ const services = !MISTRAL_KEY
 const APPLICATIONS = [
   {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
-  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr'], plainText: true, model: EURO_OFFICE_MODEL},
+  {
+    name: 'euro-office',
+    key: EURO_OFFICE_KEY,
+    services: ['chat', 'ocr'],
+    plainText: true,
+    model: EURO_OFFICE_MODEL,
+    agentNote: EURO_OFFICE_AGENT_NOTE,
+  },
 ];
 
 class Refusal extends Error {
@@ -134,6 +151,13 @@ function maxTokens(asked) {
   return limit ? {max_tokens: limit} : {};
 }
 
+/** The messages with the note at the end of the system message; without one the note becomes it. */
+function withNote(messages, note) {
+  const [first, ...rest] = messages;
+  if (first?.role === 'system' && typeof first.content === 'string') return [{...first, content: `${first.content}\n\n${note}`}, ...rest];
+  return [{role: 'system', content: note}, ...messages];
+}
+
 /** Mistral's chat completions. Tools are those the caller runs itself; Mistral's built-in ones stay closed here. */
 function chatRequest(input, application) {
   const {messages, stream, max_tokens: limit, tools} = object(input);
@@ -143,7 +167,7 @@ function chatRequest(input, application) {
   const model = application?.model ?? pickModel(input.model);
   return {
     model: model.id,
-    messages,
+    messages: functions.length && application?.agentNote ? withNote(messages, application.agentNote) : messages,
     stream: stream === true,
     ...copy(input, ['temperature', 'top_p', 'stop', 'random_seed', 'response_format', 'presence_penalty', 'frequency_penalty']),
     ...maxTokens(limit),
