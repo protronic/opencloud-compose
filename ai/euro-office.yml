@@ -72,7 +72,7 @@ configs:
     # the browser without it. The provider has to be named "Mistral": by the
     # name the plugin takes its Mistral provider, which appends /v1 to the url
     # and sends OCR to /v1/ocr. The model id is only a label: mistral-services
-    # sets the model itself (LLM_MISTRAL_MODEL, LLM_MISTRAL_OCR_MODEL).
+    # sets the model itself (LLM_EURO_OFFICE_MODEL, LLM_MISTRAL_OCR_MODEL).
     # capabilities 385: chat 1 + vision 128 + tools 256; endpoints 1: chat
     # completions. aiSettings.proxy stays empty: with it the server would send
     # the requests to that host and add its own token.

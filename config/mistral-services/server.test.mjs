@@ -223,6 +223,16 @@ test('euro-office: the requests of its AI plugin pass, the model is set here', a
   assert.equal((await call(both, '/v1/models', {key: OFFICE_KEY, method: 'GET'})).status, 404);
 });
 
+test('euro-office: its own model and effort, whatever the request names', async () => {
+  const service = await start({EURO_OFFICE_KEY: OFFICE_KEY, EURO_OFFICE_MODEL: 'office-model:max', MISTRAL_MODELS: 'model-a:high,model-b:'});
+  assert.match(service.out, /open to typst-editor, euro-office \(office-model, max\), listening/);
+  await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: {...CHAT, model: 'model-b'}});
+  assert.deepEqual(received.at(-1).body, {model: 'office-model', messages: CHAT.messages, stream: false, reasoning_effort: 'max'});
+  // The editor keeps its list.
+  await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: {...CHAT, model: 'office-model'}});
+  assert.equal(received.at(-1).body.model, 'model-a');
+});
+
 test('Euro Office switched off: its key, an empty and an unknown one get 401; the editor is not affected', async () => {
   assert.match(editorOnly.out, /open to typst-editor, listening/);
   for (const key of [OFFICE_KEY, '', undefined, 'unknown']) {

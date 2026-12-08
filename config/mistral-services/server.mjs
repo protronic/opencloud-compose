@@ -70,6 +70,9 @@ function parseModels(list) {
 const listed = parseModels(env.MISTRAL_MODELS);
 const MODELS = listed.length ? listed : [{id: env.MISTRAL_MODEL || 'mistral-large-latest', effort: EFFORT}];
 const DEFAULT_MODEL = MODELS[0];
+// The model of Euro Office, whose AI plugin offers no choice: one entry
+// `id:effort` like those of MISTRAL_MODELS. Empty: the default model.
+const EURO_OFFICE_MODEL = parseModels(env.EURO_OFFICE_MODEL)[0];
 // The model that researches on the web, whatever a request names. Not every
 // model Mistral hosts can (GLM-5.4: "does not support builtin connectors").
 const SEARCH_MODEL = env.MISTRAL_SEARCH_MODEL || 'mistral-large-latest';
@@ -97,7 +100,7 @@ const services = !MISTRAL_KEY
 const APPLICATIONS = [
   {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
-  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr'], plainText: true},
+  {name: 'euro-office', key: EURO_OFFICE_KEY, services: ['chat', 'ocr'], plainText: true, model: EURO_OFFICE_MODEL},
 ];
 
 class Refusal extends Error {
@@ -132,11 +135,12 @@ function maxTokens(asked) {
 }
 
 /** Mistral's chat completions. Tools are those the caller runs itself; Mistral's built-in ones stay closed here. */
-function chatRequest(input) {
+function chatRequest(input, application) {
   const {messages, stream, max_tokens: limit, tools} = object(input);
   if (!Array.isArray(messages) || !messages.length) throw new Refusal(400, 'messages must be a list');
   const functions = Array.isArray(tools) ? tools.filter((tool) => tool?.type === 'function') : [];
-  const model = pickModel(input.model);
+  // An application with a model of its own gets that one, whatever it names.
+  const model = application?.model ?? pickModel(input.model);
   return {
     model: model.id,
     messages,
@@ -277,7 +281,7 @@ async function forwardPlain(upstream, res) {
 }
 
 async function forward(req, res, route, application) {
-  const body = route.body(await readJson(req));
+  const body = route.body(await readJson(req), application);
   // The browser gave up (closed dialog, "Abbrechen"): stop the request at Mistral too.
   const abort = new AbortController();
   res.on('close', () => {
@@ -542,7 +546,10 @@ server.listen(PORT, () => {
   const models = MODELS.map((model) => (model.effort ? `${model.id} (${model.effort})` : model.id)).join(', ');
   const research = services.includes('web_search') ? `, research with ${SEARCH_MODEL}` : '';
   const offered = services.length ? `offering ${services.join(', ')} with ${models}${research}` : 'offering nothing (LLM_MISTRAL_API_KEY is not set)';
-  const callers = APPLICATIONS.filter((application) => application.key).map((application) => application.name);
+  const callers = APPLICATIONS.filter((application) => application.key).map((application) => {
+    const {name, model} = application;
+    return model ? `${name} (${model.effort ? `${model.id}, ${model.effort}` : model.id})` : name;
+  });
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 

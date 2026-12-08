@@ -44,6 +44,9 @@ services:
       # key of Euro Office, which calls http://mistral-services:8080/llm/mistral/
       # directly in the Docker network; empty: Euro Office is switched off
       EURO_OFFICE_KEY: ${LLM_EURO_OFFICE_KEY:-}
+      # model of Euro Office, "id:effort"; set to empty: the default model of
+      # the editor
+      EURO_OFFICE_MODEL: ${LLM_EURO_OFFICE_MODEL-deepseek-v4-1-flash-1017:max}
       MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
       MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
       MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}
