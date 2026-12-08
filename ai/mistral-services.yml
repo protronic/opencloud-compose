@@ -77,6 +77,8 @@ services:
       # limit for the requests of each application in a minute; empty: none
       MISTRAL_RPM: ${LLM_MISTRAL_RPM:-}
       MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
+      # address of Mistral's API, without /v1; empty: https://api.mistral.ai
+      MISTRAL_API_BASE: ${LLM_MISTRAL_API_BASE:-}
       MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
       MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}
       # models the editor offers for choice, "id:effort" each; the first is the
