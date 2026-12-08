@@ -19,7 +19,10 @@
 # LLM_GATEWAY_KEY ever reaches a browser, and the CSP needs no entry.
 # Euro Office calls the container directly in the Docker network with its own
 # key (LLM_EURO_OFFICE_KEY) and may use requests to the model and the document
-# service; without that key Euro Office is switched off.
+# service; without that key Euro Office is switched off. With ai/websearch.yml
+# the model may search the web for these requests: mistral-services hands it a
+# tool web_search, runs the searches itself and asks again, so Euro Office gets
+# one answer (LLM_EURO_OFFICE_WEB_SEARCH).
 # The container lets nothing else through, sets tools and reasoning effort
 # itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
 # nothing stored at Mistral (config/mistral-services/server.mjs).
@@ -52,6 +55,13 @@ services:
       # model of Euro Office, "id:effort"; set to empty: the default model of
       # the editor
       EURO_OFFICE_MODEL: ${LLM_EURO_OFFICE_MODEL-deepseek-v4-1-flash-1017:max}
+      # the model may search the web for requests of Euro Office, with the
+      # search of ai/websearch.yml; without that module there is none
+      EURO_OFFICE_WEB_SEARCH: ${LLM_EURO_OFFICE_WEB_SEARCH:-true}
+      # limits for one request: rounds in which mistral-services runs tools,
+      # and searches among them; empty: 5 each
+      TOOL_ROUNDS: ${LLM_TOOL_ROUNDS:-}
+      TOOL_SEARCHES: ${LLM_TOOL_SEARCHES:-}
       MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
       MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
       MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}

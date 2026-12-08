@@ -4,7 +4,9 @@
 # ai/mistral-services.yml, listed before it in COMPOSE_FILE: mistral-services
 # is the only caller (POST /llm/mistral/v1/search, logged-in users only) and
 # gets the address of the search here; without this module that address stays
-# empty and the search of the server is switched off.
+# empty and the search of the server is switched off. With the search,
+# mistral-services also lets the model search for requests of Euro Office
+# (tool web_search, LLM_EURO_OFFICE_WEB_SEARCH in ai/mistral-services.yml).
 # The container searxng is reachable in the Docker network only: no published
 # port, no route in Traefik or in the OpenCloud proxy. It logs no search terms
 # and stores nothing (config/searxng/settings.yml); its caches are in memory.

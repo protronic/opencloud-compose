@@ -24,6 +24,13 @@
 //               url, snippet}]}, few and short. Nothing of it goes to Mistral
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
+// Tools of the server (SERVER_TOOLS): with a chat request of an application
+// they are open to, the model also gets tools this service runs itself, first
+// web_search (the search of this server) for Euro Office, whose plugin does not
+// speak the conversations API. The service runs the calls, hands the results
+// to the model and asks again, until an answer without such calls comes; the
+// caller sees one answer (see chatWithTools).
+//
 // The browser talks to it with Mistral's SDK; this service decides what passes:
 //   - only the endpoints listed in ROUTES, everything else is 404
 //   - the built-in tools and the reasoning effort come from the server's
@@ -40,7 +47,7 @@
 //
 // No dependencies: Node's own http server and fetch. Bodies are never logged,
 // search terms neither.
-// Tests (server.test.mjs, against a mock of Mistral): node --test config/mistral-services/
+// Tests (server.test.mjs, against mocks of Mistral and SearXNG): node --test config/mistral-services/
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {lookup} from 'node:dns';
 import {readdirSync, readFileSync} from 'node:fs';
@@ -121,6 +128,20 @@ const SEARCH_ADDRESS = 500;
 const SEARCH_SNIPPET = 500;
 const SEARCH_ANSWER = 2 * 1024 * 1024;
 
+/** A limit from the environment: a whole number from 1 on, else the default. */
+function limitOf(value, standard) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1 ? number : standard;
+}
+
+// The tools of the server (SERVER_TOOLS below). Euro Office may let the model
+// search the web; set to false, its requests pass as without the search.
+const EURO_OFFICE_WEB_SEARCH = !/^(false|0|no|off)$/i.test((env.EURO_OFFICE_WEB_SEARCH ?? 'true').trim());
+// Limits for one chat request: the rounds in which the server runs tools, and
+// the searches among them.
+const TOOL_ROUNDS = limitOf(env.TOOL_ROUNDS, 5);
+const TOOL_SEARCHES = limitOf(env.TOOL_SEARCHES, 5);
+
 // The folder of the skills (config/skills, mounted read-only).
 const SKILLS_DIR = env.SKILLS_DIR || '/etc/mistral-services/skills';
 // A name of a skill: lowercase letters, digits and single hyphens, as its folder.
@@ -186,6 +207,8 @@ const services = [
 const APPLICATIONS = [
   {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills', 'search']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
+  // The search is not open to it as an endpoint; the model searches for its
+  // requests with the tool web_search (SERVER_TOOLS).
   {
     name: 'euro-office',
     key: EURO_OFFICE_KEY,
@@ -234,11 +257,58 @@ function withNote(messages, note) {
   return [{role: 'system', content: note}, ...messages];
 }
 
-/** Mistral's chat completions. Tools are those the caller runs itself; Mistral's built-in ones stay closed here. */
+/**
+ * The tools this service runs itself during a chat request, so that an
+ * application gets them without knowing them: the name, description and
+ * parameters (JSON schema) the model sees, the applications that get the tool
+ * (`offered`: whether the configuration allows it at all), the calls allowed
+ * in one request and the function. `run` gets the arguments of the model and
+ * the signal of the request and returns what the model reads as the result; a
+ * Refusal it throws becomes the result {"error": …}, so the model can go on
+ * without the tool.
+ */
+const SERVER_TOOLS = [
+  {
+    name: 'web_search',
+    description:
+      'Searches the web and returns a few hits, each with title, address (url) and a short excerpt. ' +
+      'Use it for current facts and for what you do not know for sure. ' +
+      'In your answer, name the sources you used with title and address.',
+    parameters: {
+      type: 'object',
+      properties: {query: {type: 'string', description: 'The search terms, a few words as for a search engine.'}},
+      required: ['query'],
+    },
+    applications: EURO_OFFICE_WEB_SEARCH ? ['euro-office'] : [],
+    offered: Boolean(SEARCH_URL),
+    limit: TOOL_SEARCHES,
+    run: async ({query}, signal) => {
+      const terms = clip(query, SEARCH_QUERY);
+      if (!terms) throw new Refusal(400, 'query must be a text');
+      return {results: await webSearch(terms, signal)};
+    },
+  },
+];
+
+/** The tools of the server the requests of the application get. */
+function serverTools(application) {
+  return SERVER_TOOLS.filter((tool) => tool.offered && tool.applications.includes(application?.name));
+}
+
+/**
+ * Mistral's chat completions. Tools are those the caller runs itself, plus
+ * those of the server open to the application (a tool of the caller with the
+ * name of one of them is left out: the server's wins); Mistral's built-in
+ * ones stay closed here.
+ */
 function chatRequest(input, application) {
   const {messages, stream, max_tokens: limit, tools} = object(input);
   if (!Array.isArray(messages) || !messages.length) throw new Refusal(400, 'messages must be a list');
-  const functions = Array.isArray(tools) ? tools.filter((tool) => tool?.type === 'function') : [];
+  const own = serverTools(application);
+  const functions = (Array.isArray(tools) ? tools : []).filter(
+    (tool) => tool?.type === 'function' && !own.some((mine) => mine.name === tool.function?.name),
+  );
+  const offered = [...functions, ...own.map(({name, description, parameters}) => ({type: 'function', function: {name, description, parameters}}))];
   // An application with a model of its own gets that one, whatever it names.
   const model = application?.model ?? pickModel(input.model);
   return {
@@ -247,7 +317,7 @@ function chatRequest(input, application) {
     stream: stream === true,
     ...copy(input, ['temperature', 'top_p', 'stop', 'random_seed', 'response_format', 'presence_penalty', 'frequency_penalty']),
     ...maxTokens(limit),
-    ...(functions.length ? {tools: functions, ...copy(input, ['tool_choice', 'parallel_tool_calls'])} : {}),
+    ...(offered.length ? {tools: offered, ...copy(input, ['tool_choice', 'parallel_tool_calls'])} : {}),
     ...(model.effort ? {reasoning_effort: model.effort} : {}),
   };
 }
@@ -380,16 +450,10 @@ async function forwardPlain(upstream, res) {
   if (rest) res.write(line(rest));
 }
 
-async function forward(req, res, route, application) {
-  const body = route.body(await readJson(req), application);
-  // The browser gave up (closed dialog, "Abbrechen"): stop the request at Mistral too.
-  const abort = new AbortController();
-  res.on('close', () => {
-    if (!res.writableFinished) abort.abort();
-  });
-  let upstream;
+/** Sends the body to Mistral. Not reachable: a refusal with 502; given up by `signal`: the error of the abort. */
+async function ask(path, body, signal) {
   try {
-    upstream = await fetch(`${UPSTREAM}${route.path}`, {
+    return await fetch(`${UPSTREAM}${path}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${MISTRAL_KEY}`,
@@ -397,23 +461,265 @@ async function forward(req, res, route, application) {
         Accept: body.stream ? 'text/event-stream' : 'application/json',
       },
       body: JSON.stringify(body),
-      signal: abort.signal,
+      signal,
     });
   } catch (err) {
-    if (abort.signal.aborted) return;
+    if (signal.aborted) throw err;
     throw new Refusal(502, `Mistral is not reachable: ${err?.cause?.code ?? err?.message ?? err}`);
   }
-  res.writeHead(upstream.status, {
+}
+
+/** The head of an answer handed on from Mistral. */
+function head(upstream) {
+  return {
     'Content-Type': upstream.headers.get('content-type') ?? 'application/json',
     'Cache-Control': 'no-cache',
     // Reverse proxies in front must hand events on as they arrive.
     'X-Accel-Buffering': 'no',
+  };
+}
+
+async function forward(req, res, route, application) {
+  const body = route.body(await readJson(req), application);
+  // The browser gave up (closed dialog, "Abbrechen"): stop the request at Mistral too.
+  const abort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) abort.abort();
   });
+  const tools = route.service === 'chat' ? serverTools(application) : [];
+  if (tools.length) return chatWithTools(res, body, application, tools, abort.signal);
+  let upstream;
+  try {
+    upstream = await ask(route.path, body, abort.signal);
+  } catch (err) {
+    if (abort.signal.aborted) return;
+    throw err;
+  }
+  res.writeHead(upstream.status, head(upstream));
   try {
     if (application.plainText && route.service === 'chat' && upstream.ok) await forwardPlain(upstream, res);
     else for await (const chunk of upstream.body ?? []) res.write(chunk);
   } catch {
     // Cut by either side; whatever arrived was handed on.
+  }
+  res.end();
+}
+
+// --- Tools of the server --------------------------------------------------------
+
+// What the model reads as the result of a tool of the caller it asked for
+// together with tools of the server (see chatWithTools).
+const DEFERRED = JSON.stringify({
+  status: 'not run yet',
+  note: 'The other tools of this turn ran first. Read their results, then call this tool again if it is still needed.',
+});
+
+/**
+ * Runs one call of a tool of the server and gives the result as the text the
+ * model reads. What the tool refuses (wrong arguments, the limit of calls, a
+ * search that fails) is a result too: {"error": …}. The log gets one line
+ * without arguments and results.
+ */
+async function runTool(tool, call, runs, application, signal) {
+  const started = Date.now();
+  let result;
+  let outcome = 'ok';
+  try {
+    const count = (runs.get(tool.name) ?? 0) + 1;
+    runs.set(tool.name, count);
+    if (count > tool.limit) throw new Refusal(429, `the limit of ${tool.limit} calls of ${tool.name} for one request is reached; answer with what you have`);
+    let args = call.function?.arguments;
+    if (typeof args === 'string') {
+      try {
+        args = JSON.parse(args);
+      } catch {
+        args = undefined;
+      }
+    }
+    if (!args || typeof args !== 'object') throw new Refusal(400, 'arguments must be a JSON object');
+    result = await tool.run(args, signal);
+  } catch (err) {
+    if (signal.aborted || !(err instanceof Refusal)) throw err;
+    outcome = `failed (${err.message})`;
+    result = {error: err.message};
+  }
+  console.log(`tool ${tool.name} ${outcome} ${Date.now() - started}ms ${application.name}`);
+  return JSON.stringify(result);
+}
+
+/** Adds a tool call of a stream event to those collected: a whole call (Mistral) or a piece of one (name once, arguments in parts). */
+function collectCall(calls, part) {
+  let call = part?.id ? calls.find((entry) => entry.id === part.id) : (calls.find((entry) => entry.index === part?.index) ?? calls.at(-1));
+  if (!call) calls.push((call = {id: part?.id, index: part?.index, type: 'function', function: {name: '', arguments: ''}}));
+  const {name, arguments: args} = part?.function ?? {};
+  call.function.name += name ?? '';
+  call.function.arguments += typeof args === 'string' ? args : args === undefined ? '' : JSON.stringify(args);
+}
+
+/** The text of a content: the string, or the text chunks of a list (the thoughts left out). */
+function contentText(content) {
+  if (Array.isArray(content)) return content.map((chunk) => (chunk?.type === 'text' && typeof chunk.text === 'string' ? chunk.text : '')).join('');
+  return typeof content === 'string' ? content : '';
+}
+
+/** Takes the tool calls out of a choice. `final`: it ends the answer, so it stops instead of asking for tools. */
+function withoutCalls(choice, final) {
+  delete (choice.delta ?? choice.message)?.tool_calls;
+  if (final && choice.finish_reason === 'tool_calls') choice.finish_reason = 'stop';
+  if (!final) delete choice.finish_reason;
+}
+
+/**
+ * Reads one answer of Mistral that is no stream. Gives the message of the
+ * model and `release`, which hands the answer to the caller (`strip`: without
+ * its tool calls).
+ */
+async function wholeTurn(upstream, res, plain) {
+  const decoder = new TextDecoder();
+  let text = '';
+  for await (const chunk of upstream.body ?? []) text += decoder.decode(chunk, {stream: true});
+  text += decoder.decode();
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    // Handed on as it is.
+  }
+  return {
+    message: answer?.choices?.[0]?.message,
+    keep() {},
+    release(strip) {
+      if (strip) {
+        for (const choice of answer.choices) withoutCalls(choice, true);
+        text = JSON.stringify(answer);
+      }
+      res.writeHead(upstream.status, head(upstream));
+      res.write(plain ? plainAnswer(text) : text);
+    },
+  };
+}
+
+/**
+ * Reads one stream of Mistral. Events with text go to the caller as they
+ * arrive; from the first event with a tool call or the end of the answer on
+ * they are held back, because only the whole round tells whose tools the
+ * model asks for. Gives the message of the model and two ways to go on:
+ * `keep` hands on the text held back and drops the calls (the round was one
+ * of the server), `release` hands on what is held back and ends the stream
+ * (`strip`: without the tool calls).
+ */
+async function streamedTurn(upstream, res, plain) {
+  const write = (data) => res.write(`data: ${plain ? plainAnswer(data) : data}\n\n`);
+  const message = {role: 'assistant', content: '', tool_calls: []};
+  const held = [];
+  const decoder = new TextDecoder();
+  const event = (line) => {
+    const data = /^data: ?(.*?)\r?$/.exec(line)?.[1];
+    if (data === undefined || data === '[DONE]') return;
+    let parsed;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return;
+    }
+    const choice = parsed?.choices?.[0];
+    message.content += contentText(choice?.delta?.content);
+    for (const part of choice?.delta?.tool_calls ?? []) collectCall(message.tool_calls, part);
+    if (held.length || !choice || choice.delta?.tool_calls?.length || choice.finish_reason) held.push(parsed);
+    else write(data);
+  };
+  let rest = '';
+  for await (const chunk of upstream.body ?? []) {
+    const lines = (rest + decoder.decode(chunk, {stream: true})).split('\n');
+    rest = lines.pop();
+    lines.forEach(event);
+  }
+  event(rest + decoder.decode());
+  message.tool_calls = message.tool_calls.map(({id, type, function: fn}) => ({id, type, function: fn}));
+  return {
+    message,
+    keep() {
+      for (const parsed of held) {
+        const choice = parsed.choices?.[0];
+        if (!choice?.delta?.content?.length) continue;
+        withoutCalls(choice, false);
+        write(JSON.stringify(parsed));
+      }
+    },
+    release(strip) {
+      for (const parsed of held) {
+        if (strip) for (const choice of parsed.choices ?? []) withoutCalls(choice, true);
+        write(JSON.stringify(parsed));
+      }
+      res.write('data: [DONE]\n\n');
+    },
+  };
+}
+
+/**
+ * A chat request of an application with tools of the server. The model gets
+ * them next to the caller's; as long as it asks for tools of the server, they
+ * run here, their results are appended as `tool` messages and the model is
+ * asked again. The caller gets one answer in Mistral's format, as a stream one
+ * continuous stream: the text of every round as it arrives, never a call of a
+ * tool of the server. The rounds in between are not in the history the caller
+ * keeps, only the answer is.
+ *
+ * Calls of both kinds in one round: the caller's calls cannot go back together
+ * with results of the server, because the caller keeps only what it gets, and
+ * this service keeps nothing between requests: the results would be lost, or
+ * the history of the caller would name calls without results. So the tools of
+ * the server run, and each call of the caller gets the result DEFERRED ("not
+ * run yet, call again if still needed") in this round only. The model asks
+ * again, knowing the results; a round with only calls of the caller goes back
+ * to the caller as it is, and its history stays valid: every call it sees it
+ * answers itself.
+ *
+ * Limits: at most TOOL_ROUNDS rounds run tools here; after them the model is
+ * asked once more with tool_choice "none" and has to answer with what it has.
+ * A tool is called at most `limit` times in one request (web_search:
+ * TOOL_SEARCHES), further calls get an error as the result.
+ * A caller that gives up stops the request at Mistral and the running tools.
+ */
+async function chatWithTools(res, body, application, tools, signal) {
+  const messages = [...body.messages];
+  const runs = new Map();
+  // A caller that forces a tool call forces the first one; after a round of the server the model is free to answer.
+  const forced = ['any', 'required'].includes(body.tool_choice);
+  try {
+    for (let round = 0; ; round++) {
+      const last = round >= TOOL_ROUNDS;
+      const choice = last ? {tool_choice: 'none'} : round && forced ? {tool_choice: 'auto'} : {};
+      const upstream = await ask('/v1/chat/completions', {...body, messages, ...choice}, signal);
+      if (!upstream.ok) {
+        // In a running stream the status is out already: the catch below ends it with an error event.
+        if (res.headersSent) throw new Refusal(502, `Mistral answers with status ${upstream.status}`);
+        res.writeHead(upstream.status, head(upstream));
+        for await (const chunk of upstream.body ?? []) res.write(chunk);
+        break;
+      }
+      if (body.stream && !res.headersSent) res.writeHead(upstream.status, head(upstream));
+      const turn = await (body.stream ? streamedTurn : wholeTurn)(upstream, res, application.plainText);
+      const calls = Array.isArray(turn.message?.tool_calls) ? turn.message.tool_calls : [];
+      const tool = (call) => tools.find((entry) => entry.name === call?.function?.name);
+      const own = calls.some(tool);
+      if (!own || last) {
+        // After the last round the model should not ask for tools; if it does, the calls are left out.
+        turn.release(own);
+        break;
+      }
+      turn.keep();
+      const results = await Promise.all(calls.map((call) => (tool(call) ? runTool(tool(call), call, runs, application, signal) : DEFERRED)));
+      messages.push(turn.message);
+      calls.forEach((call, at) => messages.push({role: 'tool', tool_call_id: call.id, name: call.function?.name, content: results[at]}));
+    }
+  } catch (err) {
+    if (signal.aborted) return;
+    if (!res.headersSent) throw err;
+    // A stream that began cannot change its status: an error event ends it.
+    if (!(err instanceof Refusal)) console.error(`error: ${err?.message ?? err}`);
+    const message = err instanceof Refusal ? err.message : 'internal error';
+    res.write(`data: ${JSON.stringify({object: 'error', message, type: 'mistral_services_error', code: err instanceof Refusal ? err.status : 500})}\n\n`);
   }
   res.end();
 }
@@ -744,6 +1050,10 @@ server.listen(PORT, () => {
     return model ? `${name} (${model.effort ? `${model.id}, ${model.effort}` : model.id})` : name;
   });
   if (SKILLS.size) console.log(`mistral-services: skills ${[...SKILLS.keys()].join(', ')}`);
+  for (const application of APPLICATIONS.filter((application) => application.key && services.includes('chat'))) {
+    const tools = serverTools(application).map((tool) => `${tool.name} (at most ${tool.limit} a request)`);
+    if (tools.length) console.log(`mistral-services: tools for ${application.name}: ${tools.join(', ')}, at most ${TOOL_ROUNDS} rounds`);
+  }
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 

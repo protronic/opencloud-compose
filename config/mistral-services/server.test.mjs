@@ -31,6 +31,9 @@ const mistral = createServer(async (req, res) => {
   for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   received.push({method: req.method, path: req.url, authorization: req.headers.authorization, body});
+  // A model that asks for tools, by the script the first message of the user names.
+  const script = /^tools:(\w+)$/.exec(body.messages?.find((message) => message.role === 'user')?.content)?.[1];
+  if (script) return toolScript(script, body, res);
   // A model that reasons: thoughts and text as chunks, an event cut in the middle of a character.
   if (body.messages?.[0]?.content === 'reason') {
     const thought = {type: 'thinking', thinking: [{type: 'text', text: 'hm'}]};
@@ -63,6 +66,68 @@ const mistral = createServer(async (req, res) => {
   res.writeHead(200, {'Content-Type': 'application/json'});
   res.end(JSON.stringify({id: 'mock', path: req.url}));
 });
+
+/** The requests of the tool scripts Mistral never answered and the caller gave up. */
+let mistralGivenUp = 0;
+
+const SEARCH_CALL = {name: 'web_search', args: {query: 'typst'}};
+const MACRO_CALL = {name: 'writeMacro', args: {code: 'x'}};
+
+/**
+ * The answers of a model that uses tools, by the rounds already in the
+ * messages: {content, calls: [{name, args}], pieces} (pieces: the calls of a
+ * stream come in parts, name first and the arguments in two halves, as other
+ * providers send them; Mistral sends whole calls).
+ */
+const TOOL_SCRIPTS = {
+  once: (round) => (round ? {content: 'Done, see [Title 1](https://example.org/1).'} : {content: 'Let me look. ', calls: [SEARCH_CALL]}),
+  twice: (round) => (round < 2 ? {content: `Round ${round}. `, calls: [SEARCH_CALL], pieces: round === 1} : {content: 'Done.'}),
+  always: (round, body) => (body.tool_choice === 'none' ? {content: 'What I have.'} : {calls: [SEARCH_CALL, {name: 'web_search', args: {query: 'more'}}]}),
+  mixed: (round) => (round ? {content: 'Now the macro.', calls: [MACRO_CALL]} : {content: 'Both. ', calls: [MACRO_CALL, SEARCH_CALL]}),
+  broken: (round) => (round ? {content: 'Without the search.'} : {calls: [{name: 'web_search', args: {query: 'broken'}}, {name: 'web_search', args: {}}]}),
+  slow: () => ({calls: [{name: 'web_search', args: {query: 'slow'}}]}),
+  hang: (round) => (round ? undefined : {content: 'Wait. ', calls: [SEARCH_CALL]}),
+  fails: (round) => (round ? {status: 500} : {content: 'Wait. ', calls: [SEARCH_CALL]}),
+};
+
+function toolScript(script, body, res) {
+  const round = body.messages.filter((message) => message.role === 'assistant' && message.tool_calls?.length).length;
+  const answer = TOOL_SCRIPTS[script](round, body);
+  if (!answer) {
+    res.on('close', () => mistralGivenUp++);
+    return;
+  }
+  if (answer.status) {
+    res.writeHead(answer.status, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({object: 'error', message: 'mock failure'}));
+    return;
+  }
+  const calls = (answer.calls ?? []).map(({name, args}, index) => ({id: `call${round}${index}`, function: {name, arguments: JSON.stringify(args)}, index}));
+  const finish = calls.length ? 'tool_calls' : 'stop';
+  const usage = {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2};
+  if (!body.stream) {
+    const message = {role: 'assistant', content: answer.content ?? '', ...(calls.length ? {tool_calls: calls} : {})};
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({id: `round${round}`, choices: [{index: 0, message, finish_reason: finish}], usage}));
+    return;
+  }
+  const event = (delta, more = {}) => `data: ${JSON.stringify({id: `round${round}`, choices: [{index: 0, delta, ...more}]})}\n\n`;
+  res.writeHead(200, {'Content-Type': 'text/event-stream'});
+  res.write(event({role: 'assistant', content: ''}));
+  if (answer.content) res.write(event({content: answer.content}));
+  if (answer.pieces) {
+    for (const {id, index, function: fn} of calls) {
+      const half = Math.ceil(fn.arguments.length / 2);
+      res.write(event({tool_calls: [{index, id, type: 'function', function: {name: fn.name, arguments: ''}}]}));
+      res.write(event({tool_calls: [{index, function: {arguments: fn.arguments.slice(0, half)}}]}));
+      res.write(event({tool_calls: [{index, function: {arguments: fn.arguments.slice(half)}}]}));
+    }
+    res.write(event({}, {finish_reason: finish}));
+  } else {
+    res.write(event({content: '', ...(calls.length ? {tool_calls: calls} : {})}, {finish_reason: finish, usage}));
+  }
+  res.end('data: [DONE]\n\n');
+}
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -712,4 +777,319 @@ test('search: the terms are not logged', async () => {
   for (const service of [searching, impatient]) {
     assert.doesNotMatch(service.out + service.err, /ganz-geheim|slow|tabelle|many|nothing/);
   }
+});
+
+// --- Tools of the server: the web search for Euro Office --------------------------
+
+const WEB_SEARCH_TOOL = {
+  type: 'function',
+  function: {
+    name: 'web_search',
+    description:
+      'Searches the web and returns a few hits, each with title, address (url) and a short excerpt. ' +
+      'Use it for current facts and for what you do not know for sure. ' +
+      'In your answer, name the sources you used with title and address.',
+    parameters: {
+      type: 'object',
+      properties: {query: {type: 'string', description: 'The search terms, a few words as for a search engine.'}},
+      required: ['query'],
+    },
+  },
+};
+const MACRO_TOOL = {type: 'function', function: {name: 'writeMacro', parameters: {}}};
+const HITS = {
+  results: [
+    {title: 'Title 1', url: 'https://example.org/1', snippet: 'Excerpt 1'},
+    {title: 'Title 2', url: 'https://example.org/2', snippet: 'Excerpt 2'},
+  ],
+};
+
+const toolChat = (script, more = {}) => ({messages: [{role: 'user', content: `tools:${script}`}], ...more});
+
+/** The events of a stream as the caller got it: the parsed ones, their text, and whether it ended with [DONE]. */
+function streamed(text) {
+  const data = text.split('\n\n').filter(Boolean).map((event) => event.replace(/^data: /, ''));
+  const events = data.filter((entry) => entry !== '[DONE]').map((entry) => JSON.parse(entry));
+  return {
+    events,
+    done: data.at(-1) === '[DONE]' && data.indexOf('[DONE]') === data.length - 1,
+    content: events.map((event) => event.choices?.[0]?.delta?.content ?? '').join(''),
+    calls: events.flatMap((event) => event.choices?.[0]?.delta?.tool_calls ?? []),
+    finish: events.map((event) => event.choices?.[0]?.finish_reason).filter(Boolean),
+  };
+}
+
+/** The rounds of the last request: the bodies Mistral got since `from`. */
+const rounds = (from) => received.slice(from).map((entry) => entry.body);
+
+test('tools: euro-office gets web_search next to its own tools; an answer without a call passes as it is', async () => {
+  assert.match(searching.out, /mistral-services: tools for euro-office: web_search \(at most 5 a request\), at most 5 rounds\n/);
+  const asked = searches.length;
+  const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {id: 'mock', path: '/v1/chat/completions'});
+  assert.deepEqual(received.at(-1).body, {model: 'mistral-large-latest', messages: CHAT.messages, stream: false, tools: [WEB_SEARCH_TOOL]});
+
+  // A tool of the caller with the same name: the server's wins. The others stay, in front.
+  const mine = {type: 'function', function: {name: 'web_search', description: 'of the caller', parameters: {}}};
+  await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: {...CHAT, tools: [mine, MACRO_TOOL], tool_choice: 'auto'}});
+  assert.deepEqual(received.at(-1).body.tools, [MACRO_TOOL, WEB_SEARCH_TOOL]);
+  assert.equal(received.at(-1).body.tool_choice, 'auto');
+
+  // A stream: every event as Mistral sent it, with [DONE] once at the end.
+  streamGate = undefined;
+  const stream = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: {...CHAT, stream: true}});
+  assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+  assert.equal(await stream.text(), 'data: {"choices":[{"delta":{"content":"one"}}]}\n\ndata: {"choices":[{"delta":{"content":"two"}}]}\n\ndata: [DONE]\n\n');
+  assert.equal(searches.length, asked);
+});
+
+test('tools: one search round, without streaming: the server searches and asks again, the caller gets the answer only', async () => {
+  const [from, asked] = [received.length, searches.length];
+  const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('once')});
+  assert.equal(res.status, 200);
+  const answer = await res.json();
+  assert.equal(answer.id, 'round1');
+  assert.deepEqual(answer.choices, [{index: 0, message: {role: 'assistant', content: 'Done, see [Title 1](https://example.org/1).'}, finish_reason: 'stop'}]);
+
+  assert.equal(searches.length, asked + 1);
+  assert.equal(searches.at(-1).form.q, 'typst');
+  const [first, second] = rounds(from);
+  assert.equal(rounds(from).length, 2);
+  assert.deepEqual(first.messages, toolChat('once').messages);
+  // The second request: the first with the call of the model and its result behind it.
+  assert.deepEqual(second, {
+    ...first,
+    messages: [
+      ...first.messages,
+      {role: 'assistant', content: 'Let me look. ', tool_calls: [{id: 'call00', function: {name: 'web_search', arguments: '{"query":"typst"}'}, index: 0}]},
+      {role: 'tool', tool_call_id: 'call00', name: 'web_search', content: JSON.stringify(HITS)},
+    ],
+  });
+});
+
+test('tools: one search round as a stream: one continuous stream without the call', async () => {
+  const [from, asked] = [received.length, searches.length];
+  const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('once', {stream: true})});
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^text\/event-stream/);
+  const stream = streamed(await res.text());
+  assert.ok(stream.done);
+  assert.equal(stream.content, 'Let me look. Done, see [Title 1](https://example.org/1).');
+  assert.deepEqual(stream.calls, []);
+  assert.deepEqual(stream.finish, ['stop']);
+  assert.equal(searches.length, asked + 1);
+  const [first, second] = rounds(from);
+  assert.equal(second.stream, true);
+  assert.deepEqual(second.messages.slice(first.messages.length), [
+    {role: 'assistant', content: 'Let me look. ', tool_calls: [{id: 'call00', type: 'function', function: {name: 'web_search', arguments: '{"query":"typst"}'}}]},
+    {role: 'tool', tool_call_id: 'call00', name: 'web_search', content: JSON.stringify(HITS)},
+  ]);
+});
+
+test('tools: several search rounds, with and without streaming; calls that arrive in pieces are put together', async () => {
+  for (const stream of [false, true]) {
+    const [from, asked] = [received.length, searches.length];
+    const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('twice', {stream})});
+    assert.equal(res.status, 200);
+    if (stream) {
+      const got = streamed(await res.text());
+      assert.ok(got.done);
+      assert.equal(got.content, 'Round 0. Round 1. Done.');
+      assert.deepEqual(got.calls, []);
+      assert.deepEqual(got.finish, ['stop']);
+    } else {
+      assert.equal((await res.json()).choices[0].message.content, 'Done.');
+    }
+    assert.equal(searches.length, asked + 2);
+    const third = rounds(from)[2];
+    assert.equal(rounds(from).length, 3);
+    assert.deepEqual(third.messages.map((message) => message.role), ['user', 'assistant', 'tool', 'assistant', 'tool']);
+    assert.equal(third.messages[3].tool_calls[0].function.arguments, '{"query":"typst"}');
+    assert.equal(third.messages[3].tool_calls[0].function.name, 'web_search');
+    assert.deepEqual(third.messages[4], {role: 'tool', tool_call_id: 'call10', name: 'web_search', content: JSON.stringify(HITS)});
+  }
+});
+
+test('tools: the rounds and the searches of a request are limited', async () => {
+  const service = await start({SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`, EURO_OFFICE_KEY: OFFICE_KEY, TOOL_ROUNDS: '2', TOOL_SEARCHES: '3'});
+  assert.match(service.out, /tools for euro-office: web_search \(at most 3 a request\), at most 2 rounds\n/);
+  for (const stream of [false, true]) {
+    const [from, asked] = [received.length, searches.length];
+    const res = await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('always', {stream, tool_choice: 'any'})});
+    assert.equal(res.status, 200);
+    if (stream) {
+      const got = streamed(await res.text());
+      assert.ok(got.done);
+      assert.equal(got.content, 'What I have.');
+      assert.deepEqual(got.calls, []);
+    } else {
+      assert.equal((await res.json()).choices[0].message.content, 'What I have.');
+    }
+    // Two rounds with two calls each: three searches, the fourth call gets the limit as its result.
+    assert.equal(searches.length, asked + 3);
+    const bodies = rounds(from);
+    assert.equal(bodies.length, 3);
+    // What the caller forces holds for the first round; the last one may not ask for tools.
+    assert.deepEqual(bodies.map((body) => body.tool_choice), ['any', 'auto', 'none']);
+    assert.deepEqual(bodies[2].tools, [WEB_SEARCH_TOOL]);
+    const results = bodies[2].messages.filter((message) => message.role === 'tool').map((message) => JSON.parse(message.content));
+    assert.equal(results.length, 4);
+    assert.deepEqual(results.slice(0, 3).map((result) => Object.keys(result)), [['results'], ['results'], ['results']]);
+    assert.match(results[3].error, /^the limit of 3 calls of web_search for one request is reached/);
+  }
+});
+
+test('tools: calls of the server and of the caller in one round: the search runs, the call of the caller goes back in a round of its own', async () => {
+  for (const stream of [false, true]) {
+    const [from, asked] = [received.length, searches.length];
+    const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('mixed', {stream, tools: [MACRO_TOOL]})});
+    assert.equal(res.status, 200);
+    // What the caller gets: only its own call, as the model sent it in the second round.
+    const macro = {id: 'call10', function: {name: 'writeMacro', arguments: '{"code":"x"}'}, index: 0};
+    if (stream) {
+      const got = streamed(await res.text());
+      assert.ok(got.done);
+      assert.equal(got.content, 'Both. Now the macro.');
+      assert.deepEqual(got.calls, [macro]);
+      assert.deepEqual(got.finish, ['tool_calls']);
+    } else {
+      const answer = await res.json();
+      assert.deepEqual(answer.choices, [{index: 0, message: {role: 'assistant', content: 'Now the macro.', tool_calls: [macro]}, finish_reason: 'tool_calls'}]);
+    }
+    assert.equal(searches.length, asked + 1);
+    const bodies = rounds(from);
+    assert.equal(bodies.length, 2);
+    // The second request: every call of the first round has a result, the caller's one that says it did not run.
+    const added = bodies[1].messages.slice(bodies[0].messages.length);
+    assert.deepEqual(added.map((message) => [message.role, message.name ?? message.tool_calls.map((entry) => entry.function.name)]), [
+      ['assistant', ['writeMacro', 'web_search']],
+      ['tool', 'writeMacro'],
+      ['tool', 'web_search'],
+    ]);
+    assert.deepEqual(added.slice(1).map((message) => message.tool_call_id), ['call00', 'call01']);
+    assert.equal(JSON.parse(added[1].content).status, 'not run yet');
+    assert.deepEqual(JSON.parse(added[2].content), HITS);
+  }
+});
+
+test('tools: a search that fails and a call without terms are results for the model, the answer goes on', async () => {
+  const from = received.length;
+  const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('broken')});
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).choices[0].message.content, 'Without the search.');
+  const results = rounds(from)[1].messages.filter((message) => message.role === 'tool').map((message) => JSON.parse(message.content));
+  assert.deepEqual(results, [{error: 'the search answers with status 500'}, {error: 'query must be a text'}]);
+});
+
+test('tools: an error of Mistral in a later round: its status without streaming, an error event in a stream', async () => {
+  const whole = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('fails')});
+  assert.equal(whole.status, 500);
+  assert.deepEqual(await whole.json(), {object: 'error', message: 'mock failure'});
+
+  const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('fails', {stream: true})});
+  assert.equal(res.status, 200);
+  const got = streamed(await res.text());
+  assert.ok(!got.done);
+  assert.equal(got.content, 'Wait. ');
+  assert.deepEqual(got.events.at(-1), {object: 'error', message: 'Mistral answers with status 500', type: 'mistral_services_error', code: 502});
+});
+
+test('tools: a caller that gives up stops the running search and the running request at Mistral', async () => {
+  const waitFor = async (changed) => {
+    for (let tries = 0; tries < 100 && !changed(); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(changed());
+  };
+  for (const stream of [false, true]) {
+    // During a search (SearXNG never answers "slow").
+    const [searched, searchGivenUp] = [searches.length, searchesGivenUp];
+    let abort = new AbortController();
+    const post = (script) =>
+      fetch(`${searching.base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {Authorization: `Bearer ${OFFICE_KEY}`, 'Content-Type': 'application/json'},
+        body: JSON.stringify(toolChat(script, {stream})),
+        signal: abort.signal,
+      }).then((res) => res.text());
+    let pending = post('slow');
+    await waitFor(() => searches.length > searched);
+    abort.abort();
+    await assert.rejects(pending, {name: 'AbortError'});
+    await waitFor(() => searchesGivenUp > searchGivenUp);
+
+    // During the second request to Mistral, which never answers.
+    const [from, hanging] = [received.length, mistralGivenUp];
+    abort = new AbortController();
+    pending = post('hang');
+    await waitFor(() => received.length >= from + 2);
+    abort.abort();
+    await assert.rejects(pending, {name: 'AbortError'});
+    await waitFor(() => mistralGivenUp > hanging);
+  }
+  // Nothing went on after the caller left, and the service still answers.
+  const from = received.length;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(received.length, from);
+  assert.equal((await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('once')})).status, 200);
+});
+
+test('tools: without the search or with the switch off, the requests of Euro Office pass as before', async () => {
+  const off = await start({SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`, EURO_OFFICE_KEY: OFFICE_KEY, EURO_OFFICE_WEB_SEARCH: 'false'});
+  // `both` has no SEARCH_URL (no ai/websearch.yml).
+  for (const service of [both, off]) {
+    assert.doesNotMatch(service.out, /tools for/);
+    const asked = searches.length;
+    for (const stream of [false, true]) {
+      const from = received.length;
+      const res = await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('once', {stream, tools: [MACRO_TOOL]})});
+      assert.equal(res.status, 200);
+      const text = await res.text();
+      // One request; the call of the model goes to the caller, whose tool it would be.
+      assert.equal(rounds(from).length, 1);
+      assert.deepEqual(rounds(from)[0].tools, [MACRO_TOOL]);
+      const calls = stream ? streamed(text).calls : JSON.parse(text).choices[0].message.tool_calls;
+      assert.deepEqual(calls.map((entry) => entry.function.name), ['web_search']);
+    }
+    assert.equal(searches.length, asked);
+  }
+  // The search itself stays closed to Euro Office with the switch off as with it on.
+  assert.equal((await call(off, '/v1/search', {key: OFFICE_KEY, body: {query: 'typst'}})).status, 403);
+});
+
+test('tools: the requests of the typst-editor stay as they are, with the search switched on', async () => {
+  assert.doesNotMatch(searching.out, /tools for typst-editor/);
+  const asked = searches.length;
+  // Without tools nothing is added.
+  await call(searching, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT});
+  assert.deepEqual(received.at(-1).body, {model: 'mistral-large-latest', messages: CHAT.messages, stream: false});
+  // A tool of the editor named web_search stays its own: the call goes back to it, byte for byte.
+  const mine = {type: 'function', function: {name: 'web_search', description: 'of the editor', parameters: {}}};
+  for (const stream of [false, true]) {
+    const from = received.length;
+    const res = await call(searching, '/v1/chat/completions', {key: EDITOR_KEY, body: toolChat('once', {stream, tools: [mine]})});
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    assert.equal(rounds(from).length, 1);
+    assert.deepEqual(rounds(from)[0], {model: 'mistral-large-latest', ...toolChat('once'), stream, tools: [mine]});
+    const call00 = {id: 'call00', function: {name: 'web_search', arguments: '{"query":"typst"}'}, index: 0};
+    if (stream) {
+      assert.equal(
+        text,
+        `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {role: 'assistant', content: ''}}]})}\n\n` +
+          `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {content: 'Let me look. '}}]})}\n\n` +
+          `data: ${JSON.stringify({id: 'round0', choices: [{index: 0, delta: {content: '', tool_calls: [call00]}, finish_reason: 'tool_calls', usage: {prompt_tokens: 1, completion_tokens: 1, total_tokens: 2}}]})}\n\n` +
+          'data: [DONE]\n\n',
+      );
+    } else {
+      assert.deepEqual(JSON.parse(text).choices[0].message.tool_calls, [call00]);
+    }
+  }
+  assert.equal(searches.length, asked);
+});
+
+test('tools: the log names the tool and the application, not the terms or the hits', async () => {
+  await logged(searching, 'tool web_search ok');
+  assert.match(searching.out, /tool web_search ok \d+ms euro-office\n/);
+  assert.match(searching.out, /tool web_search failed \(the search answers with status 500\) \d+ms euro-office\n/);
+  assert.doesNotMatch(searching.out + searching.err, /typst"|"query"|Title 1|example\.org|Excerpt|tools:/);
 });
