@@ -11,6 +11,8 @@
 # It also hands out the skills of config/skills (/llm/mistral/v1/skills: the
 # list, /llm/mistral/v1/skills/<name>: the text of one), instructions for
 # recurring tasks an application puts into its requests.
+# With ai/websearch.yml it also answers searches with the search of this
+# server (/llm/mistral/v1/search); without that module this search is off.
 # Browsers reach it under /llm/mistral/ on the OpenCloud domain, logged-in
 # users only: the OpenCloud proxy checks the user and replaces the user's token
 # by LLM_GATEWAY_KEY (config/opencloud/proxy.yaml). No provider key and no

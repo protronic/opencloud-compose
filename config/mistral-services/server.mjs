@@ -1,6 +1,6 @@
 // Mistral services (ai/mistral-services.yml): the door to Mistral's own API for the
 // applications of this server: the assistant of the typst-editor and Euro Office.
-// Three services, each in Mistral's format:
+// The services, those of Mistral in Mistral's format:
 //   chat        a request to the model            POST {prefix}/v1/chat/completions
 //   ocr         text, tables and images of a PDF  POST {prefix}/v1/ocr
 //               or scan (document service)
@@ -18,6 +18,10 @@
 //               read once at start): the list with name and description, and
 //               the text of one skill. Nothing of it goes to Mistral here;
 //               the application puts the text into its request
+//   search      hits of the search of this server POST {prefix}/v1/search
+//               (SearXNG, ai/websearch.yml; on with SEARCH_URL, also without
+//               a key of Mistral): {"query": "…"} gives {"results": [{title,
+//               url, snippet}]}, few and short. Nothing of it goes to Mistral
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
 // The browser talks to it with Mistral's SDK; this service decides what passes:
@@ -34,7 +38,8 @@
 // The answer is handed back as it arrives (server-sent events included), and a
 // request the browser gives up is given up at Mistral as well.
 //
-// No dependencies: Node's own http server and fetch. Bodies are never logged.
+// No dependencies: Node's own http server and fetch. Bodies are never logged,
+// search terms neither.
 // Tests (server.test.mjs, against a mock of Mistral): node --test config/mistral-services/
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {lookup} from 'node:dns';
@@ -102,6 +107,19 @@ const MAX_TOKENS = Math.max(0, Math.floor(Number(env.MISTRAL_MAX_TOKENS || 0))) 
 const MAX_BODY = Number(env.MAX_BODY_BYTES || 40 * 1024 * 1024);
 // Limit for the bytes of an image from the web.
 const MAX_IMAGE = Number(env.MAX_IMAGE_BYTES || 15 * 1024 * 1024);
+// The search of this server: the address of SearXNG (ai/websearch.yml sets
+// http://searxng:8080). Empty: the search is switched off.
+const SEARCH_URL = (env.SEARCH_URL ?? '').trim().replace(/\/+$/, '');
+// Limits for a search: its time, the characters of the terms, the hits handed
+// out, the characters of a title, an address and an excerpt, and the bytes
+// read of SearXNG's answer.
+const SEARCH_TIMEOUT = Number(env.SEARCH_TIMEOUT_MS || 10_000);
+const SEARCH_QUERY = 400;
+const SEARCH_RESULTS = 5;
+const SEARCH_TITLE = 200;
+const SEARCH_ADDRESS = 500;
+const SEARCH_SNIPPET = 500;
+const SEARCH_ANSWER = 2 * 1024 * 1024;
 
 // The folder of the skills (config/skills, mounted read-only).
 const SKILLS_DIR = env.SKILLS_DIR || '/etc/mistral-services/skills';
@@ -154,9 +172,11 @@ function loadSkills(dir) {
 const SKILLS = loadSkills(SKILLS_DIR);
 
 /** What this service offers with the present configuration. */
-const services = !MISTRAL_KEY
-  ? []
-  : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(SKILLS.size ? ['skills'] : [])];
+const services = [
+  ...(MISTRAL_KEY ? ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(SKILLS.size ? ['skills'] : [])] : []),
+  // The search of this server needs no key of Mistral.
+  ...(SEARCH_URL ? ['search'] : []),
+];
 
 /**
  * The applications that may call, each with its key and the services open to
@@ -164,7 +184,7 @@ const services = !MISTRAL_KEY
  * presents; without a key an application is switched off.
  */
 const APPLICATIONS = [
-  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills']},
+  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills', 'search']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
   {
     name: 'euro-office',
@@ -568,6 +588,80 @@ async function webImage(req, res) {
   }
 }
 
+// --- The search of this server --------------------------------------------------
+
+/** A text on one line, at most `limit` characters; what is cut ends with "…". */
+function clip(value, limit) {
+  const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
+}
+
+/**
+ * Asks SearXNG for the terms and gives a short list of hits: title, address
+ * and excerpt each, at most SEARCH_RESULTS of them, in SearXNG's order. The
+ * terms travel in the body of a POST and are not logged. Gives up after
+ * SEARCH_TIMEOUT (a refusal with 504) and when `signal` aborts (the error of
+ * the abort, for the caller to tell by its signal).
+ */
+async function webSearch(query, signal) {
+  const timeout = AbortSignal.timeout(SEARCH_TIMEOUT);
+  let found;
+  try {
+    const answer = await fetch(`${SEARCH_URL}/search`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'},
+      body: new URLSearchParams({q: query, format: 'json', categories: 'general', pageno: '1'}).toString(),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!answer.ok) {
+      await answer.body?.cancel();
+      throw new Refusal(502, `the search answers with status ${answer.status}`);
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of answer.body ?? []) {
+      size += chunk.length;
+      if (size > SEARCH_ANSWER) throw new Refusal(502, 'the answer of the search is too large');
+      chunks.push(chunk);
+    }
+    found = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch (err) {
+    if (signal?.aborted || err instanceof Refusal) throw err;
+    if (timeout.aborted) throw new Refusal(504, 'the search took too long');
+    if (err instanceof SyntaxError) throw new Refusal(502, 'the answer of the search is not JSON');
+    throw new Refusal(502, `the search is not reachable: ${err?.cause?.code ?? err?.message ?? err}`);
+  }
+  const results = [];
+  for (const hit of Array.isArray(found?.results) ? found.results : []) {
+    // Only addresses on the web; a hit without one is no source.
+    if (typeof hit?.url !== 'string' || hit.url.length > SEARCH_ADDRESS || !/^https?:\/\/\S+$/i.test(hit.url)) continue;
+    results.push({title: clip(hit.title, SEARCH_TITLE) || hit.url, url: hit.url, snippet: clip(hit.content, SEARCH_SNIPPET)});
+    if (results.length >= SEARCH_RESULTS) break;
+  }
+  return results;
+}
+
+/** POST /v1/search {"query": "…"}: the hits as {"results": [{title, url, snippet}]}. */
+async function search(req, res) {
+  const {query} = object(await readJson(req));
+  const terms = typeof query === 'string' ? query.replace(/\s+/g, ' ').trim() : '';
+  if (!terms) throw new Refusal(400, 'query must be a text');
+  if (terms.length > SEARCH_QUERY) throw new Refusal(400, `query must be at most ${SEARCH_QUERY} characters`);
+  // The caller gave up: stop the search at SearXNG too.
+  const abort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) abort.abort();
+  });
+  let results;
+  try {
+    results = await webSearch(terms, abort.signal);
+  } catch (err) {
+    if (abort.signal.aborted) return;
+    throw err;
+  }
+  send(res, 200, {results});
+}
+
 async function handle(req, res) {
   const path = (req.url ?? '').split('?')[0];
   if (req.method === 'GET' && path === '/healthz') return send(res, 200, {status: 'ok'});
@@ -594,6 +688,11 @@ async function handle(req, res) {
     open('web_images');
     if (!services.includes('web_images')) return refuse(res, 404, 'web_images is not offered');
     return webImage(req, res);
+  }
+  if (endpoint === 'POST /v1/search') {
+    open('search');
+    if (!services.includes('search')) return refuse(res, 404, 'search is not offered');
+    return search(req, res);
   }
   // The skills, as read at start: the list, and one with its text. The name
   // is only looked up among them, never used as a path.
@@ -638,7 +737,8 @@ server.listen(PORT, () => {
   }
   const models = MODELS.map((model) => (model.effort ? `${model.id} (${model.effort})` : model.id)).join(', ');
   const research = services.includes('web_search') ? `, research with ${SEARCH_MODEL}` : '';
-  const offered = services.length ? `offering ${services.join(', ')} with ${models}${research}` : 'offering nothing (LLM_MISTRAL_API_KEY is not set)';
+  const mistral = MISTRAL_KEY ? ` with ${models}${research}` : ' (LLM_MISTRAL_API_KEY is not set)';
+  const offered = `offering ${services.join(', ') || 'nothing'}${mistral}`;
   const callers = APPLICATIONS.filter((application) => application.key).map((application) => {
     const {name, model} = application;
     return model ? `${name} (${model.effort ? `${model.id}, ${model.effort}` : model.id})` : name;

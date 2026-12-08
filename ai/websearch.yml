@@ -1,0 +1,60 @@
+---
+# Web search on this server: SearXNG, a metasearch engine that asks the search
+# engines of the web and returns their hits as JSON. It needs
+# ai/mistral-services.yml, listed before it in COMPOSE_FILE: mistral-services
+# is the only caller (POST /llm/mistral/v1/search, logged-in users only) and
+# gets the address of the search here; without this module that address stays
+# empty and the search of the server is switched off.
+# The container searxng is reachable in the Docker network only: no published
+# port, no route in Traefik or in the OpenCloud proxy. It logs no search terms
+# and stores nothing (config/searxng/settings.yml); its caches are in memory.
+# The search terms go to the search engines SearXNG asks, with the address of
+# this server.
+services:
+  mistral-services:
+    environment:
+      # the search mistral-services asks; empty: the search is switched off
+      SEARCH_URL: http://searxng:8080
+  searxng:
+    image: ${SEARXNG_DOCKER_IMAGE:-searxng/searxng}:${SEARXNG_DOCKER_TAG:-2026.12.6-410179429}
+    networks:
+      opencloud-net:
+    # the user searxng of the image, which starts as root otherwise
+    user: "977:977"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # the secret SearXNG signs with (cookies, links, caches)
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+    # SearXNG would start with an empty secret: stop here instead, then hand
+    # over to the entrypoint of the image.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ -z "$$SEARXNG_SECRET" ]; then
+          echo "searxng: SEARXNG_SECRET is not set in .env. Create one with: openssl rand -hex 32" >&2
+          exit 1
+        fi
+        exec /usr/local/searxng/entrypoint.sh
+    # settings.yml is read once at start: after a git pull that changes it,
+    # run `docker compose restart searxng`.
+    volumes:
+      - ./config/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    # SearXNG keeps its caches (SQLite) in /tmp; /var/cache/searxng is the
+    # data volume of the image, in memory here so that nothing stays on disk.
+    tmpfs:
+      - /tmp:uid=977,gid=977,mode=0700
+      - /var/cache/searxng:uid=977,gid=977,mode=0700
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always

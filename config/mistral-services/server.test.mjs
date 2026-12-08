@@ -1,5 +1,6 @@
 // Tests for server.mjs: the service runs as a child process, with
-// MISTRAL_API_BASE pointing to a mock of Mistral (a local HTTP server here).
+// MISTRAL_API_BASE pointing to a mock of Mistral and SEARCH_URL to a mock of
+// SearXNG (local HTTP servers here).
 // No dependencies. Run with: node --test config/mistral-services/
 // (package.json names this file as "main": Node 22 and later take no folder
 // for --test otherwise. The container mounts only server.mjs and the skills.)
@@ -510,5 +511,205 @@ test('skills: without a loaded skill /v1/services does not name them and the end
     assert.equal((await list.json()).message, 'skills is not offered');
     assert.equal(await rawGet(service, '/v1/skills/arbeitsanweisung'), 404);
     assert.doesNotMatch(service.err, /skill/);
+  }
+});
+
+// --- The search of this server ----------------------------------------------------
+
+/** What the mock of SearXNG received, and the requests whose caller gave up. */
+const searches = [];
+let searchesGivenUp = 0;
+
+const hit = (n, more = {}) => ({title: `Title ${n}`, url: `https://example.org/${n}`, content: `Excerpt ${n}`, engine: 'mock', score: 1 / n, ...more});
+
+const searxng = createServer(async (req, res) => {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const form = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+  const q = form.get('q');
+  searches.push({method: req.method, url: req.url, type: req.headers['content-type'], authorization: req.headers.authorization, form: Object.fromEntries(form)});
+  // Never answers; notes when the caller closes the connection.
+  if (q === 'slow') {
+    res.on('close', () => searchesGivenUp++);
+    return;
+  }
+  if (q === 'broken') {
+    res.writeHead(500, {'Content-Type': 'text/html'});
+    res.end('<h1>Internal Server Error</h1>');
+    return;
+  }
+  const results =
+    q === 'nothing'
+      ? []
+      : q === 'many'
+        ? [
+            // No sources: no address, no address on the web.
+            {title: 'No address', content: 'x'},
+            hit(0, {url: 'javascript:alert(1)'}),
+            hit(1, {title: `  A\n\ttitle ${'t'.repeat(400)}`, content: `An  excerpt\nover lines ${'c'.repeat(2000)}`}),
+            hit(2, {title: '', content: undefined}),
+            ...Array.from({length: 30}, (_, i) => hit(i + 3)),
+          ]
+        : [hit(1), hit(2)];
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({query: q, number_of_results: 0, results, answers: [], suggestions: ['more'], unresponsive_engines: []}));
+});
+
+/** The search switched on, both applications; and one that gives up after 300 ms. */
+let searching;
+let impatient;
+
+before(async () => {
+  const SEARCH_URL = `http://127.0.0.1:${await listen(searxng)}/`;
+  [searching, impatient] = await Promise.all([start({SEARCH_URL, EURO_OFFICE_KEY: OFFICE_KEY}), start({SEARCH_URL, SEARCH_TIMEOUT_MS: '300'})]);
+});
+
+after(() => {
+  searxng.close();
+  searxng.closeAllConnections();
+});
+
+test('search: hits come as a short list of title, address and excerpt; the terms go to SearXNG in the body', async () => {
+  const services = await (await call(searching, '/v1/services', {key: EDITOR_KEY, method: 'GET'})).json();
+  assert.deepEqual(services.services, ['chat', 'ocr', 'web_search', 'web_images', 'search']);
+
+  const before = received.length;
+  const res = await call(searching, '/v1/search', {key: EDITOR_KEY, body: {query: '  typst\n tabelle  ', format: 'html', engines: 'x'}});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {
+    results: [
+      {title: 'Title 1', url: 'https://example.org/1', snippet: 'Excerpt 1'},
+      {title: 'Title 2', url: 'https://example.org/2', snippet: 'Excerpt 2'},
+    ],
+  });
+  // Only the terms are the caller's; the rest is set here. No key travels along.
+  assert.deepEqual(searches.at(-1), {
+    method: 'POST',
+    url: '/search',
+    type: 'application/x-www-form-urlencoded',
+    authorization: undefined,
+    form: {q: 'typst tabelle', format: 'json', categories: 'general', pageno: '1'},
+  });
+  // Nothing of it goes to Mistral.
+  assert.equal(received.length, before);
+});
+
+test('search: no hits give an empty list', async () => {
+  const res = await call(searching, '/v1/search', {key: EDITOR_KEY, body: {query: 'nothing'}});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), {results: []});
+});
+
+test('search: the number of hits and their length are limited; what is no address on the web is left out', async () => {
+  const res = await call(searching, '/v1/search', {key: EDITOR_KEY, body: {query: 'many'}});
+  assert.equal(res.status, 200);
+  const {results} = await res.json();
+  assert.equal(results.length, 5);
+  assert.deepEqual(results.map((result) => result.url), [1, 2, 3, 4, 5].map((n) => `https://example.org/${n}`));
+  for (const result of results) assert.deepEqual(Object.keys(result), ['title', 'url', 'snippet']);
+  // Cut, on one line, marked with "…".
+  assert.equal(results[0].title.length, 200);
+  assert.match(results[0].title, /^A title t+…$/);
+  assert.equal(results[0].snippet.length, 500);
+  assert.match(results[0].snippet, /^An excerpt over lines c+…$/);
+  // Without a title the address stands for it; without an excerpt it is empty.
+  assert.deepEqual(results[1], {title: 'https://example.org/2', url: 'https://example.org/2', snippet: ''});
+});
+
+test('search: a query that is no text, empty or too long is refused, nothing reaches SearXNG', async () => {
+  const before = searches.length;
+  for (const query of [undefined, '', '   ', 5, ['a'], 'x'.repeat(401)]) {
+    const res = await call(searching, '/v1/search', {key: EDITOR_KEY, body: {query}});
+    assert.equal(res.status, 400, JSON.stringify(query)?.slice(0, 20));
+    assert.equal((await res.json()).type, 'mistral_services_error');
+  }
+  assert.equal((await call(searching, '/v1/search', {key: EDITOR_KEY, method: 'GET'})).status, 404);
+  assert.equal(searches.length, before);
+});
+
+test('search: a search that takes too long ends with 504 and is given up at SearXNG', async () => {
+  const givenUp = searchesGivenUp;
+  const res = await call(impatient, '/v1/search', {key: EDITOR_KEY, body: {query: 'slow'}});
+  assert.equal(res.status, 504);
+  assert.equal((await res.json()).message, 'the search took too long');
+  for (let tries = 0; tries < 100 && searchesGivenUp === givenUp; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(searchesGivenUp, givenUp + 1);
+  // The service goes on.
+  assert.equal((await call(impatient, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}})).status, 200);
+});
+
+test('search: a caller that gives up stops the search at SearXNG', async () => {
+  const givenUp = searchesGivenUp;
+  const asked = searches.length;
+  const abort = new AbortController();
+  const pending = fetch(`${searching.base}/v1/search`, {
+    method: 'POST',
+    headers: {Authorization: `Bearer ${EDITOR_KEY}`, 'Content-Type': 'application/json'},
+    body: JSON.stringify({query: 'slow'}),
+    signal: abort.signal,
+  });
+  for (let tries = 0; tries < 100 && searches.length === asked; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(searches.length, asked + 1);
+  abort.abort();
+  await assert.rejects(pending, {name: 'AbortError'});
+  // Long before the time limit of 10 s.
+  for (let tries = 0; tries < 100 && searchesGivenUp === givenUp; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(searchesGivenUp, givenUp + 1);
+});
+
+test('search: an error of SearXNG and a search that is not reachable give 502', async () => {
+  const broken = await call(searching, '/v1/search', {key: EDITOR_KEY, body: {query: 'broken'}});
+  assert.equal(broken.status, 502);
+  assert.equal((await broken.json()).message, 'the search answers with status 500');
+
+  const nowhere = await start({SEARCH_URL: `http://127.0.0.1:${await freePort()}`});
+  const res = await call(nowhere, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}});
+  assert.equal(res.status, 502);
+  assert.match((await res.json()).message, /^the search is not reachable: /);
+});
+
+test('search switched off (no SEARCH_URL): 404, /v1/services does not name it, the rest as before', async () => {
+  for (const service of [both, editorOnly]) {
+    const services = await (await call(service, '/v1/services', {key: EDITOR_KEY, method: 'GET'})).json();
+    assert.ok(!services.services.includes('search'));
+    const res = await call(service, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}});
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).message, 'search is not offered');
+  }
+  // An empty address, as compose sets nothing without ai/websearch.yml.
+  const empty = await start({SEARCH_URL: ''});
+  assert.equal((await call(empty, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}})).status, 404);
+  assert.match(empty.out, /offering chat, ocr, web_search, web_images with mistral-large-latest, research with mistral-large-latest, open to typst-editor, listening on \d+\n/);
+});
+
+test('search: needs the key of the editor; it is not open to Euro Office', async () => {
+  const before = searches.length;
+  for (const key of [undefined, 'wrong']) {
+    assert.equal((await call(searching, '/v1/search', {key, body: {query: 'typst'}})).status, 401);
+  }
+  const office = await call(searching, '/v1/search', {key: OFFICE_KEY, body: {query: 'typst'}});
+  assert.equal(office.status, 403);
+  assert.equal((await office.json()).message, 'search is not open to euro-office');
+  assert.deepEqual((await (await call(searching, '/v1/services', {key: OFFICE_KEY, method: 'GET'})).json()).services, ['chat', 'ocr']);
+  assert.equal(searches.length, before);
+});
+
+test('search: works without a key of Mistral, as the only service', async () => {
+  const service = await start({SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`, MISTRAL_API_KEY: ''});
+  assert.match(service.out, /offering search \(LLM_MISTRAL_API_KEY is not set\), open to typst-editor/);
+  assert.deepEqual((await (await call(service, '/v1/services', {key: EDITOR_KEY, method: 'GET'})).json()).services, ['search']);
+  assert.equal((await call(service, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}})).status, 200);
+  assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 404);
+});
+
+test('search: the terms are not logged', async () => {
+  const res = await call(searching, '/v1/search?q=ganz-geheim', {key: EDITOR_KEY, body: {query: 'ganz-geheim'}});
+  assert.equal(res.status, 200);
+  await logged(searching, 'POST /llm/mistral/v1/search 200');
+  assert.match(searching.out, /POST \/llm\/mistral\/v1\/search 200 \d+ms typst-editor\n/);
+  await call(impatient, '/v1/search', {key: EDITOR_KEY, body: {query: 'slow'}});
+  await logged(impatient, 'POST /llm/mistral/v1/search 504');
+  for (const service of [searching, impatient]) {
+    assert.doesNotMatch(service.out + service.err, /ganz-geheim|slow|tabelle|many|nothing/);
   }
 });
