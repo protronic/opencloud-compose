@@ -2,15 +2,20 @@
 // MISTRAL_API_BASE pointing to a mock of Mistral (a local HTTP server here).
 // No dependencies. Run with: node --test config/mistral-services/
 // (package.json names this file as "main": Node 22 and later take no folder
-// for --test otherwise. The container mounts only server.mjs.)
+// for --test otherwise. The container mounts only server.mjs and the skills.)
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {createServer} from 'node:http';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {createServer, request} from 'node:http';
 import {after, before, test} from 'node:test';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const SERVER = fileURLToPath(new URL('./server.mjs', import.meta.url));
+// The skills of the repository, as the container mounts them.
+const SKILLS = fileURLToPath(new URL('../skills', import.meta.url));
 // Made up for the tests; no real keys.
 const EDITOR_KEY = 'test-key-of-the-editor';
 const OFFICE_KEY = 'test-key-of-euro-office';
@@ -372,5 +377,138 @@ test('other endpoints stay closed', async () => {
   for (const key of [EDITOR_KEY, OFFICE_KEY]) {
     assert.equal((await call(both, '/v1/files', {key, body: {}})).status, 404);
     assert.equal((await call(both, '/v1/chat/completions', {key, method: 'GET'})).status, 404);
+  }
+});
+
+// --- Skills ---------------------------------------------------------------------
+
+/** A GET with the path as written: fetch would resolve ".." before sending. */
+function rawGet(service, path, key = EDITOR_KEY) {
+  const url = new URL(service.base);
+  return new Promise((resolve, reject) => {
+    const req = request({host: url.hostname, port: url.port, path: `${url.pathname}${path}`, headers: {Authorization: `Bearer ${key}`}}, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+test('skills: the folder of the repository is loaded; list, text and the entry in /v1/services', async () => {
+  const service = await start({SKILLS_DIR: SKILLS, EURO_OFFICE_KEY: OFFICE_KEY});
+  // Every skill of config/skills is fine: none is skipped.
+  assert.doesNotMatch(service.err, /skipped/);
+  const fromEditor = [
+    'arbeitsanweisung',
+    'bedienungsanleitung',
+    'dateien-formatierung-erhalten',
+    'dateien-nur-text',
+    'dateien-verbessern',
+    'elektronik-dokumentation',
+    'montageanleitung',
+    'praesentation',
+    'pruefanweisung',
+  ];
+  for (const key of [EDITOR_KEY, OFFICE_KEY]) {
+    const services = await (await call(service, '/v1/services', {key, method: 'GET'})).json();
+    assert.equal(services.services.at(-1), 'skills');
+
+    const list = await call(service, '/v1/skills', {key, method: 'GET'});
+    assert.equal(list.status, 200);
+    const {skills} = await list.json();
+    const names = skills.map((skill) => skill.name);
+    assert.deepEqual(names, [...names].sort());
+    for (const name of fromEditor) assert.ok(names.includes(name), name);
+    for (const skill of skills) {
+      assert.deepEqual(Object.keys(skill), ['name', 'description']);
+      assert.match(skill.name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
+      assert.ok(skill.description.length > 20 && skill.description.length <= 1024, skill.name);
+    }
+
+    const one = await call(service, '/v1/skills/arbeitsanweisung', {key, method: 'GET'});
+    assert.equal(one.status, 200);
+    const skill = await one.json();
+    assert.deepEqual(Object.keys(skill), ['name', 'description', 'text']);
+    assert.equal(skill.name, 'arbeitsanweisung');
+    assert.equal(skill.description, skills.find((entry) => entry.name === 'arbeitsanweisung').description);
+    // The text without the head.
+    assert.match(skill.text, /^Das Dokument ist eine Arbeitsanweisung für die Fertigung\./);
+    assert.doesNotMatch(skill.text, /^---|description:/m);
+  }
+  await logged(service, 'GET /llm/mistral/v1/skills/arbeitsanweisung 200');
+});
+
+test('skills: unknown names and names that leave the folder give 404; without a key 401', async () => {
+  const service = await start({SKILLS_DIR: SKILLS});
+  for (const path of [
+    '/v1/skills/gibt-es-nicht',
+    '/v1/skills/',
+    '/v1/skills/..',
+    '/v1/skills/../skills/arbeitsanweisung',
+    '/v1/skills/../../mistral-services/server.mjs',
+    '/v1/skills/arbeitsanweisung/SKILL.md',
+    '/v1/skills/arbeitsanweisung/',
+    '/v1/skills/%2e%2e%2farbeitsanweisung',
+    '/v1/skills/..%2f..%2fREADME.md',
+    '/v1/skills/README.md',
+    '/v1/skills/Arbeitsanweisung',
+    '/v1/skills/arbeitsanweisung%00',
+  ]) {
+    assert.equal(await rawGet(service, path), 404, path);
+  }
+  assert.equal(await rawGet(service, '/v1/skills/arbeitsanweisung'), 200);
+  for (const path of ['/v1/skills', '/v1/skills/arbeitsanweisung']) {
+    assert.equal(await rawGet(service, path, 'wrong'), 401, path);
+    assert.equal((await call(service, path, {method: 'GET'})).status, 401, path);
+    // Reading only.
+    assert.equal((await call(service, path, {key: EDITOR_KEY, body: {}})).status, 404, path);
+  }
+});
+
+test('skills: a faulty skill is skipped with a line in the log, the service starts with the others', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skills-'));
+  after(() => rmSync(dir, {recursive: true, force: true}));
+  const skill = (folder, content) => {
+    mkdirSync(join(dir, folder));
+    if (content !== undefined) writeFileSync(join(dir, folder, 'SKILL.md'), content);
+  };
+  skill('gut', '---\r\nname: gut\r\ndescription: "Passt: immer."\r\nlicense: MIT\r\n---\r\n\r\nErste Zeile.\r\n---\r\nZweite Zeile.\r\n');
+  skill('ohne-kopf', 'Nur Text.\n');
+  skill('kopf-offen', '---\nname: kopf-offen\ndescription: Der Kopf endet nicht.\n\nText.\n');
+  skill('anderer-name', '---\nname: gut\ndescription: Der Name passt nicht zum Ordner.\n---\nText.\n');
+  skill('ohne-beschreibung', '---\nname: ohne-beschreibung\n---\nText.\n');
+  skill('ohne-text', '---\nname: ohne-text\ndescription: Darunter steht nichts.\n---\n\n');
+  skill('ohne-datei');
+  skill('Gross', '---\nname: Gross\ndescription: Großbuchstaben im Namen.\n---\nText.\n');
+  // A file next to the folders (README.md) is no skill and no fault.
+  writeFileSync(join(dir, 'README.md'), '# Skills\n');
+
+  const service = await start({SKILLS_DIR: dir});
+  for (const name of ['ohne-kopf', 'kopf-offen', 'anderer-name', 'ohne-beschreibung', 'ohne-text', 'ohne-datei', 'Gross']) {
+    assert.match(service.err, new RegExp(`mistral-services: skill "${name}" skipped: .+\n`), name);
+    assert.equal(await rawGet(service, `/v1/skills/${name}`), 404, name);
+  }
+  assert.doesNotMatch(service.err, /"gut" skipped|README/);
+  assert.match(service.out, /mistral-services: skills gut\n/);
+
+  const list = await call(service, '/v1/skills', {key: EDITOR_KEY, method: 'GET'});
+  assert.deepEqual(await list.json(), {skills: [{name: 'gut', description: 'Passt: immer.'}]});
+  const one = await call(service, '/v1/skills/gut', {key: EDITOR_KEY, method: 'GET'});
+  assert.deepEqual(await one.json(), {name: 'gut', description: 'Passt: immer.', text: 'Erste Zeile.\n---\nZweite Zeile.'});
+});
+
+test('skills: without a loaded skill /v1/services does not name them and the endpoints give 404', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'skills-'));
+  after(() => rmSync(empty, {recursive: true, force: true}));
+  // No folder at all (as in the other tests), and a folder without skills.
+  for (const service of [editorOnly, await start({SKILLS_DIR: empty})]) {
+    const services = await (await call(service, '/v1/services', {key: EDITOR_KEY, method: 'GET'})).json();
+    assert.ok(!services.services.includes('skills'));
+    const list = await call(service, '/v1/skills', {key: EDITOR_KEY, method: 'GET'});
+    assert.equal(list.status, 404);
+    assert.equal((await list.json()).message, 'skills is not offered');
+    assert.equal(await rawGet(service, '/v1/skills/arbeitsanweisung'), 404);
+    assert.doesNotMatch(service.err, /skill/);
   }
 });

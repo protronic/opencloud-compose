@@ -13,6 +13,11 @@
 //               addresses on ports 80/443, only PNG, JPEG, GIF or WebP, at
 //               most MAX_IMAGE bytes. A page instead of an image gives its
 //               preview image (og:image).
+//   skills      instructions for recurring tasks  GET {prefix}/v1/skills
+//               (config/skills/<name>/SKILL.md,   GET {prefix}/v1/skills/<name>
+//               read once at start): the list with name and description, and
+//               the text of one skill. Nothing of it goes to Mistral here;
+//               the application puts the text into its request
 // GET {prefix}/v1/services tells a client which of them are offered.
 //
 // The browser talks to it with Mistral's SDK; this service decides what passes:
@@ -33,6 +38,7 @@
 // Tests (server.test.mjs, against a mock of Mistral): node --test config/mistral-services/
 import {createHash, timingSafeEqual} from 'node:crypto';
 import {lookup} from 'node:dns';
+import {readdirSync, readFileSync} from 'node:fs';
 import {createServer, request as httpRequest} from 'node:http';
 import {request as httpsRequest} from 'node:https';
 import {BlockList, isIP} from 'node:net';
@@ -97,10 +103,60 @@ const MAX_BODY = Number(env.MAX_BODY_BYTES || 40 * 1024 * 1024);
 // Limit for the bytes of an image from the web.
 const MAX_IMAGE = Number(env.MAX_IMAGE_BYTES || 15 * 1024 * 1024);
 
+// The folder of the skills (config/skills, mounted read-only).
+const SKILLS_DIR = env.SKILLS_DIR || '/etc/mistral-services/skills';
+// A name of a skill: lowercase letters, digits and single hyphens, as its folder.
+const SKILL_NAME = /^(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*$/;
+
+/**
+ * A SKILL.md (format "Agent Skills"): a head between two lines `---` with
+ * `name` and `description`, each on one line, below it the instructions.
+ * Throws with the reason when the file is not a skill of the folder `name`.
+ */
+function parseSkill(name, source) {
+  const lines = source.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const end = lines.indexOf('---', 1);
+  if (lines[0] !== '---' || end < 0) throw new Error('no head between two lines "---"');
+  const head = {};
+  for (const line of lines.slice(1, end)) {
+    const field = /^(name|description):\s*(.*?)\s*$/.exec(line);
+    if (field) head[field[1]] = field[2].replace(/^(["'])(.*)\1$/, '$2');
+  }
+  if (head.name !== name) throw new Error(`name in the head must be "${name}", the name of the folder`);
+  if (!head.description) throw new Error('no description in the head');
+  if (head.description.length > 1024) throw new Error('description is longer than 1024 characters');
+  const text = lines.slice(end + 1).join('\n').trim();
+  if (!text) throw new Error('no instructions below the head');
+  return {name, description: head.description, text};
+}
+
+/** The skills of the folder, by name. A faulty one is skipped with a line in the log; without the folder there are none. */
+function loadSkills(dir) {
+  const skills = new Map();
+  let entries;
+  try {
+    entries = readdirSync(dir, {withFileTypes: true});
+  } catch (err) {
+    if (err?.code !== 'ENOENT') console.error(`mistral-services: skills not read from ${dir}: ${err?.code ?? err?.message ?? err}`);
+    return skills;
+  }
+  for (const entry of entries.filter((entry) => entry.isDirectory()).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    try {
+      if (!SKILL_NAME.test(entry.name)) throw new Error('the name of the folder must be lowercase letters, digits and single hyphens');
+      skills.set(entry.name, parseSkill(entry.name, readFileSync(`${dir}/${entry.name}/SKILL.md`, 'utf8')));
+    } catch (err) {
+      console.error(`mistral-services: skill "${entry.name}" skipped: ${err?.code === 'ENOENT' ? 'no SKILL.md' : (err?.message ?? err)}`);
+    }
+  }
+  return skills;
+}
+
+const SKILLS = loadSkills(SKILLS_DIR);
+
 /** What this service offers with the present configuration. */
 const services = !MISTRAL_KEY
   ? []
-  : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : [])];
+  : ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(SKILLS.size ? ['skills'] : [])];
 
 /**
  * The applications that may call, each with its key and the services open to
@@ -108,12 +164,12 @@ const services = !MISTRAL_KEY
  * presents; without a key an application is switched off.
  */
 const APPLICATIONS = [
-  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images']},
+  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
   {
     name: 'euro-office',
     key: EURO_OFFICE_KEY,
-    services: ['chat', 'ocr'],
+    services: ['chat', 'ocr', 'skills'],
     plainText: true,
     model: EURO_OFFICE_MODEL,
     agentNote: EURO_OFFICE_AGENT_NOTE,
@@ -539,6 +595,19 @@ async function handle(req, res) {
     if (!services.includes('web_images')) return refuse(res, 404, 'web_images is not offered');
     return webImage(req, res);
   }
+  // The skills, as read at start: the list, and one with its text. The name
+  // is only looked up among them, never used as a path.
+  if (endpoint === 'GET /v1/skills' || endpoint.startsWith('GET /v1/skills/')) {
+    open('skills');
+    if (!services.includes('skills')) return refuse(res, 404, 'skills is not offered');
+    if (endpoint === 'GET /v1/skills') {
+      return send(res, 200, {skills: [...SKILLS.values()].map(({name, description}) => ({name, description}))});
+    }
+    const name = endpoint.slice('GET /v1/skills/'.length);
+    const skill = SKILL_NAME.test(name) ? SKILLS.get(name) : undefined;
+    if (!skill) return refuse(res, 404, 'unknown skill');
+    return send(res, 200, skill);
+  }
   const route = ROUTES[endpoint];
   if (!route) return refuse(res, 404, 'not found');
   open(route.service);
@@ -574,6 +643,7 @@ server.listen(PORT, () => {
     const {name, model} = application;
     return model ? `${name} (${model.effort ? `${model.id}, ${model.effort}` : model.id})` : name;
   });
+  if (SKILLS.size) console.log(`mistral-services: skills ${[...SKILLS.keys()].join(', ')}`);
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 

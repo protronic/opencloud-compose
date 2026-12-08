@@ -8,6 +8,9 @@
 # (/llm/mistral/v1/conversations). With the research it fetches images the
 # result names (/llm/mistral/v1/web_image: only public addresses, only PNG,
 # JPEG, GIF and WebP), which the editor puts into bilder/.
+# It also hands out the skills of config/skills (/llm/mistral/v1/skills: the
+# list, /llm/mistral/v1/skills/<name>: the text of one), instructions for
+# recurring tasks an application puts into its requests.
 # Browsers reach it under /llm/mistral/ on the OpenCloud domain, logged-in
 # users only: the OpenCloud proxy checks the user and replaces the user's token
 # by LLM_GATEWAY_KEY (config/opencloud/proxy.yaml). No provider key and no
@@ -63,8 +66,11 @@ services:
     # server.mjs is mounted and read once at start: after a git pull that
     # changes it, `docker compose up -d` leaves the container as it is, so run
     # `docker compose restart mistral-services`.
+    # The skills are read once at start as well: after a git pull that changes
+    # config/skills, run `docker compose restart mistral-services` too.
     volumes:
       - ./config/mistral-services/server.mjs:/etc/mistral-services/server.mjs:ro
+      - ./config/skills:/etc/mistral-services/skills:ro
     healthcheck:
       test:
         - CMD
