@@ -72,6 +72,7 @@ let mistralGivenUp = 0;
 
 const SEARCH_CALL = {name: 'web_search', args: {query: 'typst'}};
 const MACRO_CALL = {name: 'writeMacro', args: {code: 'x'}};
+const SKILL_CALL = {name: 'load_skill', args: {name: 'arbeitsanweisung'}};
 
 /**
  * The answers of a model that uses tools, by the rounds already in the
@@ -88,6 +89,13 @@ const TOOL_SCRIPTS = {
   slow: () => ({calls: [{name: 'web_search', args: {query: 'slow'}}]}),
   hang: (round) => (round ? undefined : {content: 'Wait. ', calls: [SEARCH_CALL]}),
   fails: (round) => (round ? {status: 500} : {content: 'Wait. ', calls: [SEARCH_CALL]}),
+  skill: (round) => (round ? {content: 'Written as the skill says.'} : {content: 'One moment. ', calls: [SKILL_CALL]}),
+  // Unknown, not for Euro Office, no name; the fourth call is over the limit.
+  noskill: (round) =>
+    round
+      ? {content: 'Without a skill.'}
+      : {calls: [{name: 'load_skill', args: {name: 'gibt-es-nicht'}}, {name: 'load_skill', args: {name: 'praesentation'}}, {name: 'load_skill', args: {}}, SKILL_CALL]},
+  both: (round) => (round ? {content: 'Done with both.'} : {content: 'Skill and search. ', calls: [SKILL_CALL, SEARCH_CALL]}),
 };
 
 function toolScript(script, body, res) {
@@ -1092,4 +1100,220 @@ test('tools: the log names the tool and the application, not the terms or the hi
   assert.match(searching.out, /tool web_search ok \d+ms euro-office\n/);
   assert.match(searching.out, /tool web_search failed \(the search answers with status 500\) \d+ms euro-office\n/);
   assert.doesNotMatch(searching.out + searching.err, /typst"|"query"|Title 1|example\.org|Excerpt|tools:/);
+});
+
+// --- Tools of the server: the skills for Euro Office ------------------------------
+
+const LOAD_SKILL_TOOL = {
+  type: 'function',
+  function: {
+    name: 'load_skill',
+    description:
+      'Returns the text of a skill: the instructions for a recurring task. ' +
+      'The system message lists the skills with their names. Load a skill that fits the task before you start, and follow its text.',
+    parameters: {
+      type: 'object',
+      properties: {name: {type: 'string', description: 'The name of the skill, as the list of the skills gives it.'}},
+      required: ['name'],
+    },
+  },
+};
+// The skills of config/skills released for Euro Office; the others are for the typst-editor only.
+const OFFICE_SKILLS = ['arbeitsanweisung', 'bedienungsanleitung', 'elektronik-dokumentation', 'montageanleitung', 'pruefanweisung'];
+const UNKNOWN_SKILL = {error: 'unknown skill; the system message lists the skills that can be loaded'};
+
+/** The skills of the repository, Euro Office switched on, no search. */
+let skilled;
+
+before(async () => {
+  skilled = await start({SKILLS_DIR: SKILLS, EURO_OFFICE_KEY: OFFICE_KEY});
+});
+
+/** The lines of the catalog in a system message: [name, description] each. */
+const catalog = (content) => [...content.matchAll(/^- ([a-z0-9-]+): (.*)$/gm)].map((line) => [line[1], line[2]]);
+
+test('skills for euro-office: the catalog goes along in the system message, with the tool load_skill', async () => {
+  assert.match(skilled.out, new RegExp(`mistral-services: skills for euro-office: ${OFFICE_SKILLS.join(', ')}\n`));
+  assert.match(skilled.out, /tools for euro-office: load_skill \(at most 3 a request\), at most 5 rounds\n/);
+  const {skills} = await (await call(skilled, '/v1/skills', {key: EDITOR_KEY, method: 'GET'})).json();
+
+  // Without a system message the catalog becomes it.
+  await call(skilled, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT});
+  let body = received.at(-1).body;
+  assert.deepEqual(body.tools, [LOAD_SKILL_TOOL]);
+  assert.deepEqual(body.messages.slice(1), CHAT.messages);
+  const [system] = body.messages;
+  assert.equal(system.role, 'system');
+  assert.match(system.content, /^Skills: .* call the tool load_skill with its name before you start .*\n- /);
+  // Names and descriptions of the skills for Euro Office, none of those for the typst-editor only, no text of a skill.
+  assert.deepEqual(catalog(system.content), OFFICE_SKILLS.map((name) => [name, skills.find((skill) => skill.name === name).description]));
+  assert.doesNotMatch(system.content, /praesentation|dateien-|Das Dokument ist/);
+
+  // A system message of the caller keeps its text, the catalog follows; with tools of the caller the note of the agent stands between.
+  const messages = [{role: 'system', content: 'You are an assistant.'}, ...CHAT.messages];
+  await call(skilled, '/v1/chat/completions', {key: OFFICE_KEY, body: {messages}});
+  body = received.at(-1).body;
+  assert.equal(body.messages.length, 2);
+  assert.equal(body.messages[0].content, `You are an assistant.\n\n${system.content}`);
+  await call(skilled, '/v1/chat/completions', {key: OFFICE_KEY, body: {messages, tools: [MACRO_TOOL]}});
+  body = received.at(-1).body;
+  assert.deepEqual(body.tools, [MACRO_TOOL, LOAD_SKILL_TOOL]);
+  assert.match(body.messages[0].content, /^You are an assistant\.\n\nImages, charts and drawings /);
+  assert.ok(body.messages[0].content.endsWith(`\n\n${system.content}`));
+});
+
+test('skills for euro-office: the model loads a skill with load_skill, the caller gets the answer only', async () => {
+  const {text} = await (await call(skilled, '/v1/skills/arbeitsanweisung', {key: EDITOR_KEY, method: 'GET'})).json();
+  for (const stream of [false, true]) {
+    const from = received.length;
+    const res = await call(skilled, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('skill', {stream})});
+    assert.equal(res.status, 200);
+    if (stream) {
+      const got = streamed(await res.text());
+      assert.ok(got.done);
+      assert.equal(got.content, 'One moment. Written as the skill says.');
+      assert.deepEqual(got.calls, []);
+      assert.deepEqual(got.finish, ['stop']);
+    } else {
+      assert.deepEqual((await res.json()).choices, [{index: 0, message: {role: 'assistant', content: 'Written as the skill says.'}, finish_reason: 'stop'}]);
+    }
+    const [first, second] = rounds(from);
+    assert.equal(rounds(from).length, 2);
+    // The second request: the first with the call of the model and the text of the skill behind it.
+    const added = second.messages.slice(first.messages.length);
+    assert.deepEqual(added.map((message) => message.role), ['assistant', 'tool']);
+    assert.equal(added[0].tool_calls[0].function.name, 'load_skill');
+    assert.deepEqual(added[1], {role: 'tool', tool_call_id: 'call00', name: 'load_skill', content: JSON.stringify({name: 'arbeitsanweisung', text})});
+    assert.match(text, /^Das Dokument ist eine Arbeitsanweisung/);
+  }
+  // The log names the tool and the application, not the skill's text.
+  await logged(skilled, 'tool load_skill ok');
+  assert.match(skilled.out, /tool load_skill ok \d+ms euro-office\n/);
+  assert.doesNotMatch(skilled.out + skilled.err, /Das Dokument ist|tools:/);
+});
+
+test('skills for euro-office: an unknown skill, one that is not for Euro Office and a call without a name are errors for the model; the loads of a request are limited', async () => {
+  const from = received.length;
+  const res = await call(skilled, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('noskill')});
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).choices[0].message.content, 'Without a skill.');
+  const results = rounds(from)[1].messages.filter((message) => message.role === 'tool').map((message) => JSON.parse(message.content));
+  assert.deepEqual(results.slice(0, 3), [UNKNOWN_SKILL, UNKNOWN_SKILL, UNKNOWN_SKILL]);
+  assert.match(results[3].error, /^the limit of 3 calls of load_skill for one request is reached/);
+  // The editor reads the skill that is not for Euro Office as before.
+  assert.equal((await call(skilled, '/v1/skills/praesentation', {key: EDITOR_KEY, method: 'GET'})).status, 200);
+  // The name the model asked for is not logged.
+  await logged(skilled, 'tool load_skill failed (unknown skill;');
+  assert.doesNotMatch(skilled.out + skilled.err, /gibt-es-nicht/);
+});
+
+test('skills for euro-office: with the switch off or without a skill for Euro Office nothing is added', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skills-'));
+  after(() => rmSync(dir, {recursive: true, force: true}));
+  mkdirSync(join(dir, 'nur-typst'));
+  writeFileSync(join(dir, 'nur-typst', 'SKILL.md'), '---\nname: nur-typst\ndescription: Nur für den Editor.\nmetadata:\n  applications: typst-editor\n---\nText.\n');
+  const services = await Promise.all([
+    start({SKILLS_DIR: SKILLS, EURO_OFFICE_KEY: OFFICE_KEY, EURO_OFFICE_SKILLS: 'false'}),
+    start({SKILLS_DIR: dir, EURO_OFFICE_KEY: OFFICE_KEY}),
+  ]);
+  // `both` has no skills at all.
+  for (const service of [...services, both]) {
+    assert.doesNotMatch(service.out, /skills for|tools for/);
+    await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT});
+    assert.deepEqual(received.at(-1).body.messages, CHAT.messages);
+    assert.equal(received.at(-1).body.tools, undefined);
+    // A call of load_skill goes to the caller, whose tool it would be.
+    for (const stream of [false, true]) {
+      const from = received.length;
+      const res = await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('skill', {stream})});
+      const text = await res.text();
+      assert.equal(rounds(from).length, 1);
+      assert.deepEqual(rounds(from)[0].messages, toolChat('skill').messages);
+      const calls = stream ? streamed(text).calls : JSON.parse(text).choices[0].message.tool_calls;
+      assert.deepEqual(calls.map((entry) => entry.function.name), ['load_skill']);
+    }
+  }
+  // The endpoints of the skills do not depend on the switch.
+  assert.equal((await call(services[0], '/v1/skills', {key: OFFICE_KEY, method: 'GET'})).status, 200);
+});
+
+test('skills for euro-office: the requests of the typst-editor stay as they are', async () => {
+  assert.doesNotMatch(skilled.out, /for typst-editor/);
+  await call(skilled, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT});
+  assert.deepEqual(received.at(-1).body, {model: 'mistral-large-latest', messages: CHAT.messages, stream: false});
+  // A tool of the editor named load_skill stays its own: one request, the call goes back to it.
+  const mine = {type: 'function', function: {name: 'load_skill', description: 'of the editor', parameters: {}}};
+  const messages = [{role: 'system', content: 'Of the editor.'}, ...toolChat('skill').messages];
+  for (const stream of [false, true]) {
+    const from = received.length;
+    const res = await call(skilled, '/v1/chat/completions', {key: EDITOR_KEY, body: {messages, stream, tools: [mine]}});
+    const text = await res.text();
+    assert.equal(rounds(from).length, 1);
+    assert.deepEqual(rounds(from)[0], {model: 'mistral-large-latest', messages, stream, tools: [mine]});
+    const calls = stream ? streamed(text).calls : JSON.parse(text).choices[0].message.tool_calls;
+    assert.deepEqual(calls, [{id: 'call00', function: {name: 'load_skill', arguments: '{"name":"arbeitsanweisung"}'}, index: 0}]);
+  }
+});
+
+test('skills for euro-office: together with web_search in one request', async () => {
+  const service = await start({SKILLS_DIR: SKILLS, SEARCH_URL: `http://127.0.0.1:${searxng.address().port}`, EURO_OFFICE_KEY: OFFICE_KEY});
+  assert.match(service.out, /tools for euro-office: web_search \(at most 5 a request\), load_skill \(at most 3 a request\), at most 5 rounds\n/);
+  for (const stream of [false, true]) {
+    const [from, asked] = [received.length, searches.length];
+    const res = await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('both', {stream, tools: [MACRO_TOOL]})});
+    assert.equal(res.status, 200);
+    if (stream) {
+      const got = streamed(await res.text());
+      assert.ok(got.done);
+      assert.equal(got.content, 'Skill and search. Done with both.');
+      assert.deepEqual(got.calls, []);
+    } else {
+      assert.equal((await res.json()).choices[0].message.content, 'Done with both.');
+    }
+    assert.equal(searches.length, asked + 1);
+    const [first, second] = rounds(from);
+    assert.equal(rounds(from).length, 2);
+    assert.deepEqual(first.tools, [MACRO_TOOL, WEB_SEARCH_TOOL, LOAD_SKILL_TOOL]);
+    assert.equal(catalog(first.messages[0].content).length, OFFICE_SKILLS.length);
+    // Both calls of the round ran here: the skill and the hits go to the model together.
+    const results = second.messages.slice(first.messages.length + 1);
+    assert.deepEqual(results.map((message) => [message.role, message.name]), [['tool', 'load_skill'], ['tool', 'web_search']]);
+    assert.equal(JSON.parse(results[0].content).name, 'arbeitsanweisung');
+    assert.deepEqual(JSON.parse(results[1].content), HITS);
+  }
+});
+
+test('skills for euro-office: the head names the applications; the catalog is limited in number and length', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'skills-'));
+  after(() => rmSync(dir, {recursive: true, force: true}));
+  const skill = (name, head, description = `Skill ${name}.`) => {
+    mkdirSync(join(dir, name));
+    writeFileSync(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description}\n${head}---\nText of ${name}.\n`);
+  };
+  // 22 skills without the field are for every application; the description of the first is too long for the catalog.
+  for (let n = 1; n <= 22; n++) skill(`a${String(n).padStart(2, '0')}`, '', n === 1 ? `Lang  ${'x'.repeat(400)}` : undefined);
+  skill('beide', 'metadata:\n  author: someone\n  applications: "euro-office, typst-editor"\nlicense: MIT\n');
+  skill('nur-typst', 'metadata:\n  applications: typst-editor\n');
+  // Not below metadata: no entry of ours.
+  skill('woanders', 'other:\n  applications: nobody\n');
+  skill('unbekannt', 'metadata:\n  applications: euro-ofice\n');
+  skill('leer', 'metadata:\n  applications:\n');
+
+  const service = await start({SKILLS_DIR: dir, EURO_OFFICE_KEY: OFFICE_KEY});
+  assert.match(service.err, /skill "unbekannt" skipped: unknown application "euro-ofice" in metadata; known are typst-editor, euro-office\n/);
+  assert.match(service.err, /skill "leer" skipped: applications in metadata names no application\n/);
+  assert.doesNotMatch(service.err, /"(a\d\d|beide|nur-typst|woanders)" skipped/);
+  assert.match(service.out, /skills for euro-office: a01, .*a22, beide, woanders \(only the first 20 are in the catalog\)\n/);
+  // The endpoints hand out every skill, with the fields as before.
+  const {skills} = await (await call(service, '/v1/skills', {key: OFFICE_KEY, method: 'GET'})).json();
+  assert.equal(skills.length, 25);
+  assert.deepEqual(await (await call(service, '/v1/skills/nur-typst', {key: EDITOR_KEY, method: 'GET'})).json(), {name: 'nur-typst', description: 'Skill nur-typst.', text: 'Text of nur-typst.'});
+
+  await call(service, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT});
+  const lines = catalog(received.at(-1).body.messages[0].content);
+  assert.deepEqual(lines.map(([name]) => name), Array.from({length: 20}, (_, n) => `a${String(n + 1).padStart(2, '0')}`));
+  assert.equal(lines[0][1], `Lang ${'x'.repeat(294)}…`);
+  assert.equal(lines[0][1].length, 300);
+  assert.equal(lines[1][1], 'Skill a02.');
+  assert.ok(received.at(-1).body.messages[0].content.length < 1200);
 });

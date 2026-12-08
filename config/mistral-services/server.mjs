@@ -17,7 +17,8 @@
 //               (config/skills/<name>/SKILL.md,   GET {prefix}/v1/skills/<name>
 //               read once at start): the list with name and description, and
 //               the text of one skill. Nothing of it goes to Mistral here;
-//               the application puts the text into its request
+//               the application puts the text into its request (for Euro
+//               Office this service does, see load_skill below)
 //   search      hits of the search of this server POST {prefix}/v1/search
 //               (SearXNG, ai/websearch.yml; on with SEARCH_URL, also without
 //               a key of Mistral): {"query": "…"} gives {"results": [{title,
@@ -29,7 +30,11 @@
 // web_search (the search of this server) for Euro Office, whose plugin does not
 // speak the conversations API. The service runs the calls, hands the results
 // to the model and asks again, until an answer without such calls comes; the
-// caller sees one answer (see chatWithTools).
+// caller sees one answer (see chatWithTools). The second is load_skill: the
+// requests of Euro Office carry the catalog of the skills released for it
+// (names and descriptions) in the system message, and the model loads the text
+// of a skill that fits the task, so the skills work without the plugin knowing
+// them. The requests of the typst-editor stay as they are: there the user picks.
 //
 // The browser talks to it with Mistral's SDK; this service decides what passes:
 //   - only the endpoints listed in ROUTES, everything else is 404
@@ -137,10 +142,39 @@ function limitOf(value, standard) {
 // The tools of the server (SERVER_TOOLS below). Euro Office may let the model
 // search the web; set to false, its requests pass as without the search.
 const EURO_OFFICE_WEB_SEARCH = !/^(false|0|no|off)$/i.test((env.EURO_OFFICE_WEB_SEARCH ?? 'true').trim());
+// Euro Office gets the catalog of its skills and the tool load_skill; set to
+// false, its requests pass as without skills.
+const EURO_OFFICE_SKILLS = !/^(false|0|no|off)$/i.test((env.EURO_OFFICE_SKILLS ?? 'true').trim());
 // Limits for one chat request: the rounds in which the server runs tools, and
-// the searches among them.
+// the searches and the skills loaded among them.
 const TOOL_ROUNDS = limitOf(env.TOOL_ROUNDS, 5);
 const TOOL_SEARCHES = limitOf(env.TOOL_SEARCHES, 5);
+const TOOL_SKILLS = 3;
+// Limits for the catalog of the skills in a request, so that it stays a short
+// paragraph: the skills named (the first by name) and the characters of a
+// description.
+const CATALOG_SKILLS = 20;
+const CATALOG_DESCRIPTION = 300;
+
+/**
+ * The applications that may call, each with its key and the services open to
+ * it (of those offered). A request belongs to the application whose key it
+ * presents; without a key an application is switched off.
+ */
+const APPLICATIONS = [
+  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills', 'search']},
+  // plainText: the AI plugin of Euro Office appends `content` as a string.
+  // The search is not open to it as an endpoint; the model searches for its
+  // requests with the tool web_search (SERVER_TOOLS).
+  {
+    name: 'euro-office',
+    key: EURO_OFFICE_KEY,
+    services: ['chat', 'ocr', 'skills'],
+    plainText: true,
+    model: EURO_OFFICE_MODEL,
+    agentNote: EURO_OFFICE_AGENT_NOTE,
+  },
+];
 
 // The folder of the skills (config/skills, mounted read-only).
 const SKILLS_DIR = env.SKILLS_DIR || '/etc/mistral-services/skills';
@@ -150,6 +184,9 @@ const SKILL_NAME = /^(?=.{1,64}$)[a-z0-9]+(-[a-z0-9]+)*$/;
 /**
  * A SKILL.md (format "Agent Skills"): a head between two lines `---` with
  * `name` and `description`, each on one line, below it the instructions.
+ * Optional in the head: `applications` below `metadata:`, the applications
+ * the skill is for, separated by blanks or commas; without it the skill is
+ * for all of them.
  * Throws with the reason when the file is not a skill of the folder `name`.
  */
 function parseSkill(name, source) {
@@ -157,16 +194,28 @@ function parseSkill(name, source) {
   const end = lines.indexOf('---', 1);
   if (lines[0] !== '---' || end < 0) throw new Error('no head between two lines "---"');
   const head = {};
+  const value = (text) => text.replace(/^(["'])(.*)\1$/, '$2');
+  let metadata = false;
   for (const line of lines.slice(1, end)) {
     const field = /^(name|description):\s*(.*?)\s*$/.exec(line);
-    if (field) head[field[1]] = field[2].replace(/^(["'])(.*)\1$/, '$2');
+    if (field) head[field[1]] = value(field[2]);
+    // The entries of `metadata:` are the indented lines below it.
+    const entry = metadata && /^\s+applications:\s*(.*?)\s*$/.exec(line);
+    if (entry) head.applications = value(entry[1]).split(/[\s,]+/).filter(Boolean);
+    if (/^\S/.test(line)) metadata = /^metadata:\s*$/.test(line);
   }
   if (head.name !== name) throw new Error(`name in the head must be "${name}", the name of the folder`);
   if (!head.description) throw new Error('no description in the head');
   if (head.description.length > 1024) throw new Error('description is longer than 1024 characters');
   const text = lines.slice(end + 1).join('\n').trim();
   if (!text) throw new Error('no instructions below the head');
-  return {name, description: head.description, text};
+  const {applications} = head;
+  if (applications) {
+    if (!applications.length) throw new Error('applications in metadata names no application');
+    const unknown = applications.find((entry) => !APPLICATIONS.some((application) => application.name === entry));
+    if (unknown) throw new Error(`unknown application "${unknown}" in metadata; known are ${APPLICATIONS.map((application) => application.name).join(', ')}`);
+  }
+  return {name, description: head.description, text, ...(applications ? {applications} : {})};
 }
 
 /** The skills of the folder, by name. A faulty one is skipped with a line in the log; without the folder there are none. */
@@ -192,31 +241,32 @@ function loadSkills(dir) {
 
 const SKILLS = loadSkills(SKILLS_DIR);
 
+/** The skills for the application: those that name it, and those that name none. */
+function skillsOf(application) {
+  return [...SKILLS.values()].filter((skill) => !skill.applications || skill.applications.includes(application?.name));
+}
+
+/**
+ * The paragraph that tells the model of the skills of the application: what
+ * to do with them and the catalog, one line each with name and description
+ * (at most CATALOG_SKILLS lines, a description cut at CATALOG_DESCRIPTION).
+ */
+function skillCatalog(application) {
+  const lines = skillsOf(application)
+    .slice(0, CATALOG_SKILLS)
+    .map((skill) => `- ${skill.name}: ${clip(skill.description, CATALOG_DESCRIPTION)}`);
+  return (
+    'Skills: instructions of this organisation for recurring tasks, each with its name and when it fits. ' +
+    'When one fits the task, call the tool load_skill with its name before you start and follow the text it returns. ' +
+    `When none fits, load none.\n${lines.join('\n')}`
+  );
+}
+
 /** What this service offers with the present configuration. */
 const services = [
   ...(MISTRAL_KEY ? ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(SKILLS.size ? ['skills'] : [])] : []),
   // The search of this server needs no key of Mistral.
   ...(SEARCH_URL ? ['search'] : []),
-];
-
-/**
- * The applications that may call, each with its key and the services open to
- * it (of those offered). A request belongs to the application whose key it
- * presents; without a key an application is switched off.
- */
-const APPLICATIONS = [
-  {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills', 'search']},
-  // plainText: the AI plugin of Euro Office appends `content` as a string.
-  // The search is not open to it as an endpoint; the model searches for its
-  // requests with the tool web_search (SERVER_TOOLS).
-  {
-    name: 'euro-office',
-    key: EURO_OFFICE_KEY,
-    services: ['chat', 'ocr', 'skills'],
-    plainText: true,
-    model: EURO_OFFICE_MODEL,
-    agentNote: EURO_OFFICE_AGENT_NOTE,
-  },
 ];
 
 class Refusal extends Error {
@@ -262,10 +312,11 @@ function withNote(messages, note) {
  * application gets them without knowing them: the name, description and
  * parameters (JSON schema) the model sees, the applications that get the tool
  * (`offered`: whether the configuration allows it at all), the calls allowed
- * in one request and the function. `run` gets the arguments of the model and
- * the signal of the request and returns what the model reads as the result; a
- * Refusal it throws becomes the result {"error": …}, so the model can go on
- * without the tool.
+ * in one request and the function. `run` gets the arguments of the model, the
+ * signal of the request and the application, and returns what the model reads
+ * as the result; a Refusal it throws becomes the result {"error": …}, so the
+ * model can go on without the tool. Optional `note`: what the system message
+ * of a request with the tool is told, for the application.
  */
 const SERVER_TOOLS = [
   {
@@ -286,6 +337,29 @@ const SERVER_TOOLS = [
       const terms = clip(query, SEARCH_QUERY);
       if (!terms) throw new Refusal(400, 'query must be a text');
       return {results: await webSearch(terms, signal)};
+    },
+  },
+  {
+    name: 'load_skill',
+    description:
+      'Returns the text of a skill: the instructions for a recurring task. ' +
+      'The system message lists the skills with their names. Load a skill that fits the task before you start, and follow its text.',
+    parameters: {
+      type: 'object',
+      properties: {name: {type: 'string', description: 'The name of the skill, as the list of the skills gives it.'}},
+      required: ['name'],
+    },
+    // Only where there is a skill to load: without one nothing is added to a request.
+    applications: EURO_OFFICE_SKILLS && skillsOf({name: 'euro-office'}).length ? ['euro-office'] : [],
+    offered: SKILLS.size > 0,
+    limit: TOOL_SKILLS,
+    note: skillCatalog,
+    // The name is only looked up among the skills of the application. The
+    // refusal does not repeat it: its text goes to the log.
+    run: async ({name}, signal, application) => {
+      const skill = skillsOf(application).find((entry) => entry.name === name);
+      if (!skill) throw new Refusal(404, 'unknown skill; the system message lists the skills that can be loaded');
+      return {name: skill.name, text: skill.text};
     },
   },
 ];
@@ -311,9 +385,10 @@ function chatRequest(input, application) {
   const offered = [...functions, ...own.map(({name, description, parameters}) => ({type: 'function', function: {name, description, parameters}}))];
   // An application with a model of its own gets that one, whatever it names.
   const model = application?.model ?? pickModel(input.model);
+  const notes = [...(functions.length && application?.agentNote ? [application.agentNote] : []), ...own.filter((tool) => tool.note).map((tool) => tool.note(application))];
   return {
     model: model.id,
-    messages: functions.length && application?.agentNote ? withNote(messages, application.agentNote) : messages,
+    messages: notes.reduce(withNote, messages),
     stream: stream === true,
     ...copy(input, ['temperature', 'top_p', 'stop', 'random_seed', 'response_format', 'presence_penalty', 'frequency_penalty']),
     ...maxTokens(limit),
@@ -537,7 +612,7 @@ async function runTool(tool, call, runs, application, signal) {
       }
     }
     if (!args || typeof args !== 'object') throw new Refusal(400, 'arguments must be a JSON object');
-    result = await tool.run(args, signal);
+    result = await tool.run(args, signal, application);
   } catch (err) {
     if (signal.aborted || !(err instanceof Refusal)) throw err;
     outcome = `failed (${err.message})`;
@@ -678,7 +753,8 @@ async function streamedTurn(upstream, res, plain) {
  * Limits: at most TOOL_ROUNDS rounds run tools here; after them the model is
  * asked once more with tool_choice "none" and has to answer with what it has.
  * A tool is called at most `limit` times in one request (web_search:
- * TOOL_SEARCHES), further calls get an error as the result.
+ * TOOL_SEARCHES, load_skill: TOOL_SKILLS), further calls get an error as the
+ * result.
  * A caller that gives up stops the request at Mistral and the running tools.
  */
 async function chatWithTools(res, body, application, tools, signal) {
@@ -1011,7 +1087,7 @@ async function handle(req, res) {
     const name = endpoint.slice('GET /v1/skills/'.length);
     const skill = SKILL_NAME.test(name) ? SKILLS.get(name) : undefined;
     if (!skill) return refuse(res, 404, 'unknown skill');
-    return send(res, 200, skill);
+    return send(res, 200, {name: skill.name, description: skill.description, text: skill.text});
   }
   const route = ROUTES[endpoint];
   if (!route) return refuse(res, 404, 'not found');
@@ -1053,6 +1129,11 @@ server.listen(PORT, () => {
   for (const application of APPLICATIONS.filter((application) => application.key && services.includes('chat'))) {
     const tools = serverTools(application).map((tool) => `${tool.name} (at most ${tool.limit} a request)`);
     if (tools.length) console.log(`mistral-services: tools for ${application.name}: ${tools.join(', ')}, at most ${TOOL_ROUNDS} rounds`);
+    if (serverTools(application).some((tool) => tool.name === 'load_skill')) {
+      const names = skillsOf(application).map((skill) => skill.name);
+      const cut = names.length > CATALOG_SKILLS ? ` (only the first ${CATALOG_SKILLS} are in the catalog)` : '';
+      console.log(`mistral-services: skills for ${application.name}: ${names.join(', ')}${cut}`);
+    }
   }
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });

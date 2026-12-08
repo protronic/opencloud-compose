@@ -23,6 +23,9 @@
 # the model may search the web for these requests: mistral-services hands it a
 # tool web_search, runs the searches itself and asks again, so Euro Office gets
 # one answer (LLM_EURO_OFFICE_WEB_SEARCH).
+# The skills reach Euro Office the same way: its requests carry the catalog of
+# the skills released for it (names and descriptions), and the model loads the
+# text of one with a tool load_skill (LLM_EURO_OFFICE_SKILLS).
 # The container lets nothing else through, sets tools and reasoning effort
 # itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
 # nothing stored at Mistral (config/mistral-services/server.mjs).
@@ -58,6 +61,9 @@ services:
       # the model may search the web for requests of Euro Office, with the
       # search of ai/websearch.yml; without that module there is none
       EURO_OFFICE_WEB_SEARCH: ${LLM_EURO_OFFICE_WEB_SEARCH:-true}
+      # the requests of Euro Office carry the catalog of its skills
+      # (config/skills), and the model may load the text of one
+      EURO_OFFICE_SKILLS: ${LLM_EURO_OFFICE_SKILLS:-true}
       # limits for one request: rounds in which mistral-services runs tools,
       # and searches among them; empty: 5 each
       TOOL_ROUNDS: ${LLM_TOOL_ROUNDS:-}
