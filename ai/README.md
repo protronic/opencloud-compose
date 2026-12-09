@@ -237,29 +237,93 @@ has to follow in the same pull request.
 
 ## Open: pull request at the plugin upstream
 
-Not done yet: a pull request at <https://github.com/Euro-Office/plugins> that
-makes the buttons of the welcome screen of the AI plugin configurable.
+Not done yet: make the buttons of the welcome screen of the AI plugin
+configurable at <https://github.com/Euro-Office/plugins>, so that the skills
+for Euro Office can be shown there.
+
+### Why and what stands in the way
 
 - **Why:** the skills for Euro Office work, but no user sees them: the model
   loads them itself (see [Skills, "Euro Office"](../config/skills/README.md#euro-office)).
-  The welcome screen is the place to show them. Its nine buttons ("Blog
-  post", …) are fixed in the code and no setting supplies them (checked at
-  the pinned commit `6161737` and at `b5cf493` of 2026-12-08).
-- **Where:** the list `WELCOME_BUTTONS` in
-  `sdkjs-plugins/content/ai/.dev/sidebar/src/App.tsx`, pairs of label and the
-  start of a sentence that a click puts into the input field. It is compiled
-  into `sidebar/sidebar.js`.
-- **Proposal:** read the list from the settings the server supplies, for
-  example an optional entry of `aiSettings` with the same pairs, and keep the
-  fixed list as the default.
-- **Until it is merged:** the plugin stays unchanged. This repository does
-  not patch it while packing: the patch would hang on minified code and the
-  plugin is AGPL-3.0-only.
-- **Afterwards:** raise the plugin (see above) and fill the new setting in
-  the config `euro-office-ai` in `ai/euro-office.yml` with the skills for
-  Euro Office. Still to decide then: the label of a skill (they only have
-  technical names like `pruefanweisung`) and whether the skills replace the
-  nine buttons or join them.
+  The welcome screen is the place to show them.
+- **Plugin:** its nine buttons ("Blog post", …) are the fixed list
+  `WELCOME_BUTTONS` in `sdkjs-plugins/content/ai/.dev/sidebar/src/App.tsx`,
+  pairs of label and the start of a sentence that a click puts into the input
+  field, compiled into `sidebar/sidebar.js`. No setting supplies them
+  (checked at the pinned commit `6161737` and at `b5cf493` of 2026-12-08).
+- **Server:** a plugin change alone is not enough. Euro Office hands the
+  plugin only five fields of `aiSettings`: `version`, `actions`, `providers`,
+  `customProviders` and `models` (`getPluginSettings` in
+  `DocService/sources/ai/aiProxyHandler.js` of
+  <https://github.com/Euro-Office/server>). A new field such as
+  `aiSettings.welcomeButtons` never reaches the browser.
+- **Sidebar:** the chat is a window of its own. It gets nothing of the
+  settings directly; the background plugin (`scripts/engine/chatWindow.js`)
+  sends it events after `onWindowReady`, like `onVoiceInputSupport`.
+
+### Rules of the upstream
+
+From `CONTRIBUTING.md` and `AI_POLICY.md` of
+<https://github.com/Euro-Office/.github> and the contribution guidelines of
+DocumentServer:
+
+- A larger change starts with an issue (problem, proposal, approach), before any
+  pull request.
+- An agent opens issues and pull requests only when a person told it to,
+  after that person reviewed the text. The person is the author and answers
+  the review.
+- Every commit carries `Signed-off-by` (DCO, only on the explicit word of the
+  person) and `Assisted-by: ClaudeCode:<model>`; the pull request says how AI
+  was used.
+- A new feature is tested by a person on a live Euro Office before the pull
+  request.
+- One pull request does one thing. The built `sidebar/` is committed with the
+  sources (`npm run build`, CI runs `npm run check`).
+
+### Steps
+
+1. **Issue at Euro-Office/plugins:** the skills (or any site specific
+   prompts) cannot be shown on the welcome screen. Proposal: an optional list
+   in the server settings, the fixed list as the default. Ask the
+   maintainers which of the two ways below they want.
+   - **A, two pull requests (preferred):** Euro-Office/server passes an
+     optional `aiSettings.welcomeButtons` (list of `{label, prompt}`) in
+     `getPluginSettings`; Euro-Office/plugins reads it. Clean, but the server
+     part is only usable with a new image of Euro Office.
+   - **B, one pull request:** the list travels inside `actions.Chat`, which the
+     server already hands on unchanged. Usable with the plugin commit alone,
+     but it puts something into `actions` that is not an action.
+2. **Pull request at Euro-Office/plugins** (from a fork, branch from
+   `main`):
+   - `chatWindow.js`: after `onWindowReady` send the list from the server
+     settings as a new event `onWelcomeButtons`; without a valid list send
+     nothing.
+   - Sidebar (`chat.ts`, `App.tsx`): show the received list instead of
+     `WELCOME_BUTTONS`, else the fixed list as before. Labels and prompts from
+     the server are shown as they are (no `tr`), they are written in the
+     language of the site.
+   - Check the list: at most a few entries, strings only, length limited.
+   - Tests in `src/chat.test.tsx`, protocol table in `.dev/sidebar/README.md`,
+     `npm run build`, commit sources and `sidebar/`.
+   - For way A additionally the small pull request at Euro-Office/server.
+3. **Test on our server before the pull request:** `ai-plugin.sh` only
+   downloads from Euro-Office/plugins. Add `EURO_OFFICE_AI_PLUGIN_REPO`
+   (default `Euro-Office/plugins`) so the commit of the fork can be set in
+   `.env` like a raised plugin (see above). Way A cannot be tested here until
+   the server part is in an image.
+4. **After the merge upstream**, in this repository:
+   - Raise the plugin (see above).
+   - Fill the list in the config `euro-office-ai` in `ai/euro-office.yml`,
+     one entry per skill for Euro Office, for example label "Prüfanweisung"
+     and prompt "Schreibe eine Prüfanweisung für "; the model loads the skill
+     itself.
+   - Still to decide: written by hand in `ai/euro-office.yml`, or a label in
+     the `SKILL.md` (`metadata: title`) and the list built from the skills;
+     and whether the nine buttons stay (then they are part of the list).
+
+Until then the plugin stays unchanged. This repository does not patch it
+while packing: the patch would hang on minified code and the plugin is
+AGPL-3.0-only.
 
 ## Tests
 
