@@ -127,9 +127,42 @@ nichts; das Modell legt der Server fest.
 - Übersetzen
 - Textanalyse
 - Bildverständnis und Texterkennung: Bild ins Dokument einfügen, markieren,
-  dann im Kontextmenü (Rechtsklick) den KI-Eintrag für Bilder wählen.
+  dann im Kontextmenü (Rechtsklick) „AI“ → „Bild“ → „Bild zu Text“ oder
+  „OCR“ wählen.
+- Bilder erzeugen (siehe unten)
 
 Der Chat nimmt nur Text an. Bilder lassen sich dort nicht einfügen.
+
+### Bilder erzeugen
+
+1. Schreiben Sie eine Beschreibung des Bildes ins Dokument, zum Beispiel
+   „Ein Leuchtturm an der Nordsee bei Sturm, Aquarell“, und markieren Sie
+   sie. Die Beschreibung darf höchstens 4000 Zeichen lang sein.
+2. Rechtsklick auf die Markierung, dann „AI“ → „Bild“ → „Text zu Bild“.
+3. Nach einigen Sekunden fügt Euro Office das Bild ein. Das Plugin bestellt
+   ein quadratisches Bild; Größe und Lage ändern Sie wie bei jedem anderen
+   Bild.
+
+Auch der Chat kann Bilder einfügen, wenn Sie ihn darum bitten („Füge ein
+Bild eines Leuchtturms ein“). Wie bei anderen Änderungen am Dokument fragt
+er vorher nach Ihrer Zustimmung.
+
+Ein erzeugtes Bild ist nie ein technisch genaues Bild: Für Schaltpläne,
+Maßzeichnungen oder Fotos echter Produkte ist es nicht geeignet. Prüfen Sie
+jedes Bild, bevor es im Dokument bleibt. Das Plugin vermerkt in der Bilddatei,
+dass es von einer KI stammt.
+
+### Fehlermeldungen
+
+Geht eine Anfrage schief, zeigt Euro Office eine Meldung, etwa „Zu viele
+KI-Anfragen …“, „Die Bilderzeugung ist auf diesem Server ausgeschaltet.“ oder
+„Mistral meldet einen Fehler …“. Bricht eine Antwort im Chat mittendrin ab,
+steht die Meldung am Ende der Antwort. Früher blieb die Antwort in solchen
+Fällen einfach leer.
+
+Versuchen Sie es nach einer Meldung über zu viele Anfragen etwas später noch
+einmal. Kommt eine Meldung immer wieder, melden Sie sie mit ihrem Wortlaut
+(siehe „Neue Skills und Änderungen“).
 
 ### Was vor dem Senden zu sehen ist
 
@@ -177,6 +210,7 @@ Sie sie.
 | Typst-Editor: „Recherchieren“ | nur die Suchanfrage, beim Klick |
 | Euro Office | die Anfrage und die Inhalte des Dokuments, die die Funktion braucht oder der Assistent liest |
 | Euro Office: Websuche | die Treffer der Suche, zusammen mit der Anfrage |
+| Euro Office: Bilder erzeugen | die markierte Beschreibung |
 
 Nicht an Mistral gehen:
 
@@ -187,6 +221,17 @@ Nicht an Mistral gehen:
 
 Bei der Websuche in Euro Office wählt das Modell die Suchbegriffe. Sie gehen
 von unserem Server an Suchmaschinen im Internet, ohne Ihren Namen.
+
+Beim Erzeugen von Bildern gilt mehr als sonst:
+
+- Mistral lässt das Bild von einem anderen Anbieter zeichnen. Ihre
+  Beschreibung geht also auch an diesen Anbieter. Mistral nennt ihn nicht.
+- Das fertige Bild liegt kurz als Datei bei Mistral. Unser Server lädt es
+  sofort herunter und löscht die Datei dort. Gelingt das Löschen nicht,
+  löscht Mistral die Datei nach 30 Tagen.
+- Eine Vereinbarung mit Mistral, Inhalte nicht aufzubewahren, gilt für das
+  Erzeugen von Bildern nicht. Schreiben Sie deshalb nichts Vertrauliches in
+  die Beschreibung.
 
 Der Server speichert keine Anfragen und keine Antworten. Er zählt nur, wie
 viele Anfragen, Seiten und Suchen es gab.
@@ -209,9 +254,9 @@ im Issue.
   hat entschieden, dass beides zum Arbeitsablauf passt. Wie die Kennzeichnung
   aussieht und ob nachverfolgte Änderungen vor der Freigabe anzunehmen sind,
   ist noch festzulegen und hier nachzutragen.
-- **Bildverständnis und Texterkennung in Euro Office:** Der Weg über das
-  Kontextmenü stammt aus dem Quelltext des Plugins. Die genauen Namen der
-  Menüeinträge sind im Browser nachzusehen und hier nachzutragen.
+- **Kontextmenü in Euro Office:** Die Namen der Einträge („AI“ → „Bild“ →
+  „Text zu Bild“, „OCR“, „Bild zu Text“) stammen aus den Übersetzungen des
+  Plugins. Sie sind im Browser zu bestätigen.
 - **Skill-Liste im Typst-Editor:** Die Auswahl heißt dort „Dokumentart“ und
   „Umgang mit den Dateien“. Ob der ausgelieferte Editor die Liste schon vom
   Server holt, ist zu prüfen; neue Skills erscheinen erst dann von selbst.

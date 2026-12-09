@@ -21,9 +21,11 @@
 # Office, which checks the session of the document, puts in
 # LLM_EURO_OFFICE_KEY and hands on only to the address of the provider:
 # mistral-services (ai/mistral-services.yml), chat/completions for chat,
-# summarization, translation, text analysis and vision, ocr for OCR. Without
-# LLM_EURO_OFFICE_KEY mistral-services refuses these requests. After a change
-# of the key, `docker compose up -d` recreates euro-office with the new file.
+# summarization, translation, text analysis and vision, ocr for OCR,
+# images/generations for image generation ("Text to Image" and the tools of
+# the chat that insert images). Without LLM_EURO_OFFICE_KEY mistral-services
+# refuses these requests. After a change of the key, `docker compose up -d`
+# recreates euro-office with the new file.
 services:
   euro-office:
     depends_on:
@@ -71,11 +73,20 @@ configs:
     # and is in no file of the repository; Euro Office hands the settings to
     # the browser without it. The provider has to be named "Mistral": by the
     # name the plugin takes its Mistral provider, which appends /v1 to the url
-    # and sends OCR to /v1/ocr. The model id is only a label: mistral-services
-    # sets the model itself (LLM_EURO_OFFICE_MODEL, LLM_MISTRAL_OCR_MODEL).
-    # capabilities 385: chat 1 + vision 128 + tools 256; endpoints 1: chat
-    # completions. aiSettings.proxy stays empty: with it the server would send
-    # the requests to that host and add its own token.
+    # and sends OCR to /v1/ocr. The model ids are only labels: mistral-services
+    # sets the models itself (LLM_EURO_OFFICE_MODEL, LLM_MISTRAL_OCR_MODEL,
+    # LLM_MISTRAL_IMAGE_MODEL).
+    # Two models, because each action takes the model it names:
+    # mistral-services with capabilities 385 (chat 1 + vision 128 + tools 256)
+    # and endpoints 1 (chat completions) for chat, summarization, translation,
+    # text analysis, vision and OCR; mistral-images with capabilities 2 (image)
+    # and endpoints 17 (images generations) for ImageGeneration, which the
+    # plugin sends to /v1/images/generations. Without a model for
+    # ImageGeneration the plugin opens its settings dialog for every image.
+    # With LLM_EURO_OFFICE_IMAGES=false mistral-services refuses these
+    # requests, and the plugin shows the message.
+    # aiSettings.proxy stays empty: with it the server would send the requests
+    # to that host and add its own token.
     content: |
       {
         "services": {
@@ -99,6 +110,11 @@ configs:
                   "name": "mistral-services",
                   "endpoints": [1],
                   "options": { "max_input_tokens": 128000 }
+                },
+                {
+                  "id": "mistral-images",
+                  "name": "mistral-images",
+                  "endpoints": [17]
                 }
               ]
             }
@@ -109,6 +125,12 @@ configs:
               "name": "mistral-services",
               "provider": "Mistral",
               "capabilities": 385
+            },
+            {
+              "id": "mistral-images",
+              "name": "mistral-images",
+              "provider": "Mistral",
+              "capabilities": 2
             }
           ],
           "actions": {
@@ -117,7 +139,8 @@ configs:
             "Translation": { "model": "mistral-services" },
             "TextAnalyze": { "model": "mistral-services" },
             "Vision": { "model": "mistral-services" },
-            "OCR": { "model": "mistral-services" }
+            "OCR": { "model": "mistral-services" },
+            "ImageGeneration": { "model": "mistral-images" }
           }
         }
       }

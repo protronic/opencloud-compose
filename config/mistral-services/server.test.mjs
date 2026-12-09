@@ -41,8 +41,15 @@ function usageOf(path) {
 const mistral = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const raw = Buffer.concat(chunks).toString('utf8');
+  const body = raw ? JSON.parse(raw) : undefined;
   received.push({method: req.method, path: req.url, authorization: req.headers.authorization, body});
+  // The Files API and the addresses of images (see imageScript).
+  if (req.method !== 'POST') return filesAndImages(req, res);
+  if (body.tools?.[0]?.type === 'image_generation') return imageScript(body, res);
+  // An error of Mistral, by the status the first message of the user names.
+  const status = /^status:(\d+)$/.exec(body.messages?.find((message) => message.role === 'user')?.content)?.[1];
+  if (status) return failure(Number(status), res);
   // A model that asks for tools, by the script the first message of the user names.
   const script = /^tools:(\w+)$/.exec(body.messages?.find((message) => message.role === 'user')?.content)?.[1];
   if (script) return toolScript(script, body, res);
@@ -85,6 +92,77 @@ const mistral = createServer(async (req, res) => {
   res.writeHead(200, {'Content-Type': 'application/json'});
   res.end(JSON.stringify({id: 'mock', path: req.url, ...usageOf(req.url)}));
 });
+
+/** Mistral's errors as it sends them: a validation error (422), its own shape, and the text of a proxy on the way. */
+function failure(status, res) {
+  if (status === 422) {
+    res.writeHead(422, {'Content-Type': 'application/json'});
+    const detail = [{type: 'missing', loc: ['body', 'messages'], msg: 'Field required'}, {type: 'x', loc: ['body'], msg: 'Input should be valid'}];
+    res.end(JSON.stringify({object: 'error', message: {detail}, type: 'invalid_request_message_error', param: null, code: '3051'}));
+  } else if (status === 400) {
+    res.writeHead(400, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({object: 'error', message: 'x'.repeat(800), type: 'invalid_request_error', param: null, code: null}));
+  } else if (status === 503) {
+    res.writeHead(503, {'Content-Type': 'text/plain'});
+    res.end('upstream connect error');
+  } else {
+    res.writeHead(status, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({object: 'error', message: 'Service unavailable, please retry', type: 'internal_server_error', param: null, code: '1000'}));
+  }
+}
+
+// An image as Mistral's tool delivers it: a PNG (its first bytes are enough for the check).
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('mock image')]);
+/** Set by a test: the status the mock answers the deletion of a file with. */
+let deleteStatus = 200;
+
+/** GET and DELETE: the files of Mistral (/v1/files/<id>/content, /v1/files/<id>) and an image at an address. */
+function filesAndImages(req, res) {
+  if (req.method === 'GET' && /^\/(v1\/files\/file-\w+\/content|images\/generated\.png)$/.test(req.url)) {
+    res.writeHead(200, {'Content-Type': 'application/octet-stream'});
+    return res.end(req.url.includes('file-text') ? Buffer.from('no image') : PNG);
+  }
+  if (req.method === 'GET' && req.url === '/images/moved') {
+    res.writeHead(302, {Location: 'https://example.org/image.png'});
+    return res.end();
+  }
+  if (req.method === 'DELETE' && /^\/v1\/files\/file-\w+$/.test(req.url)) {
+    res.writeHead(deleteStatus, {'Content-Type': 'application/json'});
+    return res.end(JSON.stringify({id: req.url.split('/').at(-1), object: 'file', deleted: deleteStatus === 200}));
+  }
+  res.writeHead(404, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({object: 'error', message: 'not found'}));
+}
+
+/**
+ * The answer of the conversations API with the tool image_generation, by the
+ * script the description names ("image:<script>"): the image as a file (as
+ * documented), as an address in info.result (Mistral Large 4), at a foreign
+ * address, no image, or an error.
+ */
+function imageScript(body, res) {
+  const script = /image:(\w+)/.exec(body.inputs)?.[1];
+  if (script === 'invalid') return failure(422, res);
+  if (script === 'hang') {
+    res.on('close', () => mistralGivenUp++);
+    return;
+  }
+  const own = `http://127.0.0.1:${mistral.address().port}`;
+  const execution = (info) => ({object: 'entry', type: 'tool.execution', name: 'image_generation', arguments: '{}', info});
+  const message = (content) => ({object: 'entry', type: 'message.output', role: 'assistant', model: body.model, content});
+  const file = (id) => ({type: 'tool_file', tool: 'image_generation', file_id: id, file_name: 'image_generated_0', file_type: 'png'});
+  const outputs = {
+    file: [execution({}), message([{type: 'text', text: 'Here is the image.'}, file('file-one')])],
+    files: [execution({}), message([file('file-one'), file('file-two')])],
+    text: [execution({}), message([file('file-text')])],
+    url: [execution({result: JSON.stringify({url: `${own}/images/generated.png`})}), message('Done.')],
+    foreign: [execution({result: JSON.stringify({url: 'https://example.org/image.png'})}), message('Done.')],
+    moved: [execution({result: JSON.stringify({url: `${own}/images/moved`})}), message('Done.')],
+    none: [message([{type: 'text', text: 'I cannot draw this, sorry.'}])],
+  }[script] ?? [];
+  res.writeHead(200, {'Content-Type': 'application/json'});
+  res.end(JSON.stringify({object: 'conversation.response', conversation_id: 'conv-1', outputs, usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12, connectors: {image_generation: 1}}}));
+}
 
 /** The requests of the tool scripts Mistral never answered and the caller gave up. */
 let mistralGivenUp = 0;
@@ -281,7 +359,7 @@ test('typst-editor: the gateway key opens every service, as before', async () =>
 test('euro-office: its key opens chat and ocr, not the web search and its images', async () => {
   const services = await call(both, '/v1/services', {key: OFFICE_KEY, method: 'GET'});
   assert.equal(services.status, 200);
-  assert.deepEqual((await services.json()).services, ['chat', 'ocr']);
+  assert.deepEqual((await services.json()).services, ['chat', 'ocr', 'images']);
 
   for (const [path, body] of [['/v1/chat/completions', CHAT], ['/v1/ocr', OCR]]) {
     const res = await call(both, path, {key: OFFICE_KEY, body});
@@ -772,7 +850,10 @@ test('search switched off (no SEARCH_URL): 404, /v1/services does not name it, t
   // An empty address, as compose sets nothing without ai/websearch.yml.
   const empty = await start({SEARCH_URL: ''});
   assert.equal((await call(empty, '/v1/search', {key: EDITOR_KEY, body: {query: 'typst'}})).status, 404);
-  assert.match(empty.out, /offering chat, ocr, web_search, web_images with mistral-large-latest, research with mistral-large-latest, open to typst-editor, listening on \d+\n/);
+  assert.match(
+    empty.out,
+    /offering chat, ocr, web_search, web_images, images with mistral-large-latest, research with mistral-large-latest, images with mistral-large-latest, open to typst-editor, listening on \d+\n/,
+  );
 });
 
 test('search: needs the key of the editor; it is not open to Euro Office', async () => {
@@ -783,7 +864,7 @@ test('search: needs the key of the editor; it is not open to Euro Office', async
   const office = await call(searching, '/v1/search', {key: OFFICE_KEY, body: {query: 'typst'}});
   assert.equal(office.status, 403);
   assert.equal((await office.json()).message, 'search is not open to euro-office');
-  assert.deepEqual((await (await call(searching, '/v1/services', {key: OFFICE_KEY, method: 'GET'})).json()).services, ['chat', 'ocr']);
+  assert.deepEqual((await (await call(searching, '/v1/services', {key: OFFICE_KEY, method: 'GET'})).json()).services, ['chat', 'ocr', 'images']);
   assert.equal(searches.length, before);
 });
 
@@ -1011,16 +1092,27 @@ test('tools: a search that fails and a call without terms are results for the mo
 });
 
 test('tools: an error of Mistral in a later round: its status without streaming, an error event in a stream', async () => {
+  // Without streaming: Mistral's error with its status, for Euro Office with the field the plugin shows.
   const whole = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('fails')});
   assert.equal(whole.status, 500);
-  assert.deepEqual(await whole.json(), {object: 'error', message: 'mock failure'});
+  assert.deepEqual(await whole.json(), {object: 'error', message: 'mock failure', error: {message: 'Mistral meldet einen Fehler (Status 500): mock failure', code: 500}});
 
+  // In a running stream: an error event the plugin shows, whether it is the first object of a read (`error`)
+  // or not (then the message comes as the last piece of the text).
   const res = await call(searching, '/v1/chat/completions', {key: OFFICE_KEY, body: toolChat('fails', {stream: true})});
   assert.equal(res.status, 200);
   const got = streamed(await res.text());
   assert.ok(!got.done);
-  assert.equal(got.content, 'Wait. ');
-  assert.deepEqual(got.events.at(-1), {object: 'error', message: 'Mistral answers with status 500', type: 'mistral_services_error', code: 502});
+  const shown = 'Mistral meldet einen Fehler (Status 500): mock failure';
+  assert.equal(got.content, `Wait. \n\n${shown}`);
+  assert.deepEqual(got.events.at(-1), {
+    object: 'error',
+    message: 'Mistral answers with status 500',
+    type: 'mistral_services_error',
+    code: 502,
+    error: {message: shown, code: 502},
+    choices: [{index: 0, delta: {content: `\n\n${shown}`}, finish_reason: 'stop'}],
+  });
 });
 
 test('tools: a caller that gives up stops the running search and the running request at Mistral', async () => {
@@ -1486,4 +1578,260 @@ test('limit: without LLM_MISTRAL_RPM, or with a value that is no number, there i
   const service = await start({MISTRAL_RPM: 'viele'});
   assert.doesNotMatch(service.out, /requests a minute/);
   for (let n = 0; n < 5; n++) assert.equal((await call(service, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 200);
+});
+
+// --- Images for Euro Office ---------------------------------------------------------
+
+/** The request of the AI plugin of Euro Office for an image (provider.js, getImageGeneration: the height is its width). */
+const imageAsk = (prompt, more = {}) => ({model: 'mistral-images', width: 1024, height: 1024, n: 1, response_format: 'b64_json', prompt, ...more});
+/** The requests Mistral got since `from`, as "METHOD path". */
+const paths = (from) => received.slice(from).map(({method, path}) => `${method} ${path}`);
+
+let imaging;
+
+test('images: the request of the plugin becomes a conversation with the tool image_generation; the file is downloaded and deleted', async () => {
+  imaging = await start({EURO_OFFICE_KEY: OFFICE_KEY, MISTRAL_IMAGE_MODEL: 'image-model'});
+  assert.match(imaging.out, /offering chat, ocr, web_search, web_images, images with mistral-large-latest, research with mistral-large-latest, images with image-model, open to/);
+  assert.deepEqual((await (await call(imaging, '/v1/services', {key: OFFICE_KEY, method: 'GET'})).json()).services, ['chat', 'ocr', 'images']);
+
+  const from = received.length;
+  const began = Math.floor(Date.now() / 1000);
+  // What the request names besides prompt, width and height is ignored: one image, the model of the server, no stored conversation.
+  const extra = {model: 'other-model', n: 4, quality: 'high', tools: [{type: 'web_search'}], store: true, stream: true};
+  const res = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Ein Leuchtturm im Sturm image:file', extra)});
+  assert.equal(res.status, 200);
+  const answer = await res.json();
+  assert.deepEqual(answer, {created: answer.created, data: [{b64_json: PNG.toString('base64')}]});
+  assert.ok(answer.created >= began && answer.created <= Math.ceil(Date.now() / 1000));
+  // The raw Base64 of a PNG, which the plugin recognises by its start.
+  assert.ok(answer.data[0].b64_json.startsWith('iVBOR'));
+
+  assert.deepEqual(paths(from), ['POST /v1/conversations', 'GET /v1/files/file-one/content', 'DELETE /v1/files/file-one']);
+  assert.ok(received.slice(from).every((entry) => entry.authorization === `Bearer ${PROVIDER_KEY}`));
+  const {inputs, ...rest} = received[from].body;
+  assert.deepEqual(rest, {model: 'image-model', tools: [{type: 'image_generation'}], store: false, stream: false});
+  assert.match(inputs, /^Erzeuge mit dem Werkzeug zur Bilderzeugung genau ein Bild nach der Beschreibung unten, quadratisch, etwa 1024 × 1024 Pixel\. /);
+  assert.match(inputs, /Eine Antwort in Textform ist nicht nötig/);
+  assert.match(inputs, /\n\nBeschreibung:\nEin Leuchtturm im Sturm image:file$/);
+
+  // Width and height are only a hint for the format; what is no number gives none.
+  await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: {prompt: 'Breit image:file', width: 1600, height: 900}});
+  assert.match(received.findLast((entry) => entry.path === '/v1/conversations').body.inputs, /unten, im Querformat, etwa 1600 × 900 Pixel\./);
+  await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: {prompt: 'Hoch image:file', width: 600, height: 1000}});
+  assert.match(received.findLast((entry) => entry.path === '/v1/conversations').body.inputs, /im Hochformat, etwa 600 × 1000 Pixel/);
+  await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: {prompt: 'Ohne image:file', width: 'groß', height: 1e9}});
+  assert.match(received.findLast((entry) => entry.path === '/v1/conversations').body.inputs, /Beschreibung unten\. Erzeuge nur/);
+
+  // Several files: the first is the image, every one is deleted.
+  const several = received.length;
+  assert.equal((await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Zwei image:files')})).status, 200);
+  assert.deepEqual(paths(several), ['POST /v1/conversations', 'GET /v1/files/file-one/content', 'DELETE /v1/files/file-one', 'DELETE /v1/files/file-two']);
+
+  // Counted: the requests, the images and the tokens of the conversations. Nothing of the description is logged.
+  await logged(imaging, 'POST /llm/mistral/v1/images/generations 200');
+  const {value, text} = await metricsOf(imaging);
+  assert.equal(value('requests_total', {application: 'euro-office', service: 'images', status: 200}), 5);
+  assert.equal(value('images_total', {application: 'euro-office', model: 'image-model'}), 5);
+  assert.equal(value('tokens_total', {application: 'euro-office', service: 'images', model: 'image-model', direction: 'input'}), 45);
+  assert.doesNotMatch(text + imaging.out + imaging.err, /Leuchtturm|Sturm/);
+});
+
+test('images: an address in info.result is fetched from Mistral only; a foreign host is refused, also after a redirect', async () => {
+  // The address of Mistral's API stands in here for its hosts (https on mistral.ai and its subdomains).
+  let from = received.length;
+  const res = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Adresse image:url')});
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).data[0].b64_json, PNG.toString('base64'));
+  assert.deepEqual(paths(from), ['POST /v1/conversations', 'GET /images/generated.png']);
+
+  for (const [script, host] of [['foreign', 'example.org'], ['moved', 'example.org']]) {
+    from = received.length;
+    const refused = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk(`Fremd image:${script}`)});
+    assert.equal(refused.status, 502, script);
+    const error = await refused.json();
+    assert.equal(error.message, `Mistral named an address of the image outside mistral.ai (${host}); it is not fetched`);
+    assert.deepEqual(error.error, {message: 'Mistral hat das Bild an einer fremden Adresse abgelegt; es wird nicht geladen.', code: 502});
+    // Nothing is fetched from the foreign host; the redirect to it is not followed.
+    assert.deepEqual(paths(from), script === 'moved' ? ['POST /v1/conversations', 'GET /images/moved'] : ['POST /v1/conversations']);
+  }
+});
+
+test('images: no image, a file that is no image and an error of Mistral end in a message the plugin shows', async () => {
+  const none = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Nichts image:none')});
+  assert.equal(none.status, 502);
+  assert.deepEqual(await none.json(), {
+    object: 'error',
+    message: 'Mistral returned no image; the model answered: I cannot draw this, sorry.',
+    type: 'mistral_services_error',
+    code: 502,
+    error: {message: 'Mistral hat kein Bild erzeugt. Antwort des Modells: I cannot draw this, sorry.', code: 502},
+  });
+
+  // A file that is no image: refused, and still deleted at Mistral.
+  const from = received.length;
+  const text = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Text image:text')});
+  assert.equal(text.status, 502);
+  assert.match((await text.json()).error.message, /delivered no PNG, JPEG or WebP image/);
+  assert.deepEqual(paths(from), ['POST /v1/conversations', 'GET /v1/files/file-text/content', 'DELETE /v1/files/file-text']);
+
+  // An error of Mistral: its status and fields, with the message for the plugin.
+  const invalid = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Fehler image:invalid')});
+  assert.equal(invalid.status, 422);
+  const error = await invalid.json();
+  assert.equal(error.type, 'invalid_request_message_error');
+  assert.deepEqual(error.error, {message: 'Mistral meldet einen Fehler (Status 422): Field required; Input should be valid', code: 422});
+});
+
+test('images: a file Mistral does not delete is a line in the log; the image is handed out', async () => {
+  deleteStatus = 500;
+  after(() => (deleteStatus = 200));
+  const res = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Bleibt image:file')});
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).data[0].b64_json, PNG.toString('base64'));
+  assert.match(imaging.err, /mistral-services: image file file-one not deleted at Mistral \(status 500\); Mistral deletes it after 30 days\n/);
+  assert.doesNotMatch(imaging.err, /Bleibt/);
+});
+
+test('images: a caller that gives up stops the request at Mistral', async () => {
+  const [from, hanging] = [received.length, mistralGivenUp];
+  const abort = new AbortController();
+  const pending = fetch(`${imaging.base}/v1/images/generations`, {
+    method: 'POST',
+    headers: {Authorization: `Bearer ${OFFICE_KEY}`, 'Content-Type': 'application/json'},
+    body: JSON.stringify(imageAsk('Warten image:hang')),
+    signal: abort.signal,
+  });
+  for (let tries = 0; tries < 100 && received.length === from; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  abort.abort();
+  await assert.rejects(pending, {name: 'AbortError'});
+  for (let tries = 0; tries < 100 && mistralGivenUp === hanging; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(mistralGivenUp, hanging + 1);
+  assert.equal((await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Danach image:file')})).status, 200);
+});
+
+test('images: the description is required, at most 4000 characters; nothing reaches Mistral otherwise', async () => {
+  const from = received.length;
+  for (const body of [{}, {prompt: 42}, {prompt: '   '}, imageAsk(undefined)]) {
+    const res = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body});
+    assert.equal(res.status, 400, JSON.stringify(body));
+    const error = await res.json();
+    assert.equal(error.message, 'prompt must be a text');
+    assert.deepEqual(error.error, {message: 'Für das Bild fehlt die Beschreibung. Markieren Sie den Text, der das Bild beschreibt.', code: 400});
+  }
+  const long = await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('x'.repeat(4001))});
+  assert.equal(long.status, 400);
+  assert.deepEqual((await long.json()).error, {message: 'Die Beschreibung für das Bild ist zu lang: höchstens 4000 Zeichen.', code: 400});
+  assert.equal(received.length, from);
+  // 4000 characters pass.
+  assert.equal((await call(imaging, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk(`image:file ${'x'.repeat(3989)}`)})).status, 200);
+});
+
+test('images: switched off or without a key of Mistral 404; the key of the typst-editor is refused as before', async () => {
+  for (const settings of [{EURO_OFFICE_IMAGES: 'false'}, {MISTRAL_API_KEY: ''}]) {
+    const service = await start({EURO_OFFICE_KEY: OFFICE_KEY, ...settings});
+    assert.doesNotMatch(service.out, /, images with/);
+    assert.ok(!(await (await call(service, '/v1/services', {key: OFFICE_KEY, method: 'GET'})).json()).services.includes('images'));
+    const res = await call(service, '/v1/images/generations', {key: OFFICE_KEY, body: imageAsk('Aus image:file')});
+    assert.equal(res.status, 404);
+    assert.deepEqual(await res.json(), {
+      object: 'error',
+      message: 'images is not offered',
+      type: 'mistral_services_error',
+      code: 404,
+      error: {message: 'Die Bilderzeugung ist auf diesem Server ausgeschaltet.', code: 404},
+    });
+  }
+  const from = received.length;
+  const editor = await call(imaging, '/v1/images/generations', {key: EDITOR_KEY, body: imageAsk('Editor image:file')});
+  assert.equal(editor.status, 403);
+  // The error of the editor keeps its shape.
+  assert.deepEqual(await editor.json(), {object: 'error', message: 'images is not open to typst-editor', type: 'mistral_services_error', code: 403});
+  assert.equal(received.length, from);
+});
+
+// --- Errors for Euro Office -----------------------------------------------------------
+
+test('errors: the refusals of the service carry error.message for Euro Office, in German; the editor gets them as before', async () => {
+  const office = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {}});
+  assert.equal(office.status, 400);
+  assert.deepEqual(await office.json(), {
+    object: 'error',
+    message: 'messages must be a list',
+    type: 'mistral_services_error',
+    code: 400,
+    error: {message: 'Die Anfrage an den KI-Dienst ist ungültig (messages must be a list).', code: 400},
+  });
+  const editor = await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body: {}});
+  assert.deepEqual(await editor.json(), {object: 'error', message: 'messages must be a list', type: 'mistral_services_error', code: 400});
+
+  // A service switched off, the limit of a minute.
+  const off = await start({EURO_OFFICE_KEY: OFFICE_KEY, MISTRAL_OCR_MODEL: '', MISTRAL_RPM: '1'});
+  const ocr = await call(off, '/v1/ocr', {key: OFFICE_KEY, body: OCR});
+  assert.equal(ocr.status, 404);
+  assert.deepEqual((await ocr.json()).error, {message: 'Die Texterkennung (OCR) ist auf diesem Server ausgeschaltet.', code: 404});
+  assert.equal((await call(off, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT})).status, 200);
+  const limited = await call(off, '/v1/chat/completions', {key: OFFICE_KEY, body: CHAT});
+  assert.equal(limited.status, 429);
+  const error = await limited.json();
+  assert.match(error.message, /^the limit of 1 requests a minute for euro-office is reached; try again in \d+ s$/);
+  assert.match(error.error.message, /^Zu viele KI-Anfragen: Die Grenze von 1 Anfragen in der Minute ist erreicht\. Bitte in \d+ Sekunden noch einmal versuchen\.$/);
+
+  // A caller without a valid key may be Euro Office: it gets the field as well.
+  const unknown = await call(both, '/v1/chat/completions', {key: 'wrong', body: CHAT});
+  assert.equal(unknown.status, 401);
+  const refused = await unknown.json();
+  assert.equal(refused.message, 'unauthorized');
+  assert.equal(refused.error.code, 401);
+  assert.match(refused.error.message, /LLM_EURO_OFFICE_KEY/);
+});
+
+test('errors: an error of Mistral is handed on with its status; for Euro Office with error.message, for the editor unchanged', async () => {
+  const shown = {
+    422: 'Mistral meldet einen Fehler (Status 422): Field required; Input should be valid',
+    500: 'Mistral meldet einen Fehler (Status 500): Service unavailable, please retry',
+    503: 'Mistral meldet einen Fehler (Status 503): upstream connect error',
+  };
+  for (const stream of [false, true]) {
+    for (const status of [422, 500, 503]) {
+      const body = {messages: [{role: 'user', content: `status:${status}`}], stream};
+      const office = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body});
+      assert.equal(office.status, status);
+      assert.match(office.headers.get('content-type'), /^application\/json/);
+      const error = await office.json();
+      assert.deepEqual(error.error, {message: shown[status], code: status}, `${status}, stream ${stream}`);
+      // Mistral's own fields stay; a text becomes an error in Mistral's shape.
+      if (status === 422) assert.deepEqual(error.message.detail[0].msg, 'Field required');
+      if (status === 503) assert.deepEqual({...error, error: undefined}, {object: 'error', message: 'upstream connect error', type: 'mistral_error', code: 503, error: undefined});
+
+      const editor = await call(both, '/v1/chat/completions', {key: EDITOR_KEY, body});
+      assert.equal(editor.status, status);
+      const text = await editor.text();
+      if (status === 503) assert.equal(text, 'upstream connect error');
+      else assert.ok(!('error' in JSON.parse(text)));
+    }
+  }
+  // The message is cut at 500 characters.
+  const long = await call(both, '/v1/chat/completions', {key: OFFICE_KEY, body: {messages: [{role: 'user', content: 'status:400'}]}});
+  assert.equal(long.status, 400);
+  const {error} = await long.json();
+  assert.equal(error.message, `Mistral meldet einen Fehler (Status 400): ${'x'.repeat(499)}…`);
+});
+
+test('a reasoning effort Mistral Large does not accept is named in the log at start; the service starts', async () => {
+  const wrong = await start({
+    MISTRAL_MODELS: 'mistral-large-latest:max,model-b:max,mistral-large-4:high',
+    EURO_OFFICE_KEY: OFFICE_KEY,
+    EURO_OFFICE_MODEL: 'mistral-large-4:xhigh',
+  });
+  for (let tries = 0; tries < 50 && !wrong.err.includes('reasoning efforts'); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.match(
+    wrong.err,
+    /^mistral-services: Mistral Large accepts only the reasoning efforts low, medium, high; Mistral will refuse mistral-large-latest:max, mistral-large-4:xhigh \(LLM_MISTRAL_MODELS, LLM_MISTRAL_EFFORT, LLM_EURO_OFFICE_MODEL\)\.$/m,
+  );
+  assert.equal(wrong.err.match(/reasoning efforts/g).length, 1);
+  assert.equal((await call(wrong, '/v1/chat/completions', {key: EDITOR_KEY, body: CHAT})).status, 200);
+
+  const right = await start({MISTRAL_MODELS: 'mistral-large-latest:high,model-b:max', MISTRAL_EFFORT: 'max', EURO_OFFICE_KEY: OFFICE_KEY, EURO_OFFICE_MODEL: 'mistral-large-4:'});
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.doesNotMatch(right.err, /reasoning efforts/);
 });

@@ -26,6 +26,13 @@
 # The skills reach Euro Office the same way: its requests carry the catalog of
 # the skills released for it (names and descriptions), and the model loads the
 # text of one with a tool load_skill (LLM_EURO_OFFICE_SKILLS).
+# Euro Office may also have images made ("Text to Image",
+# /llm/mistral/v1/images/generations): Mistral has no endpoint for images, so
+# mistral-services asks LLM_MISTRAL_IMAGE_MODEL with Mistral's tool
+# image_generation, downloads the image and deletes its file at Mistral
+# (LLM_EURO_OFFICE_IMAGES).
+# Errors reach the users of Euro Office: its answers carry them in the field
+# the AI plugin shows.
 # The requests of each application in a minute can be limited
 # (LLM_MISTRAL_RPM). The container counts requests, tokens, pages of the
 # document service and searches, without contents, and hands the counters out
@@ -34,7 +41,8 @@
 # outside /llm/mistral/, so the OpenCloud proxy does not hand it out.
 # The container lets nothing else through, sets tools and reasoning effort
 # itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
-# nothing stored at Mistral (config/mistral-services/server.mjs).
+# nothing stored at Mistral, except the file of a generated image until it is
+# downloaded (config/mistral-services/server.mjs).
 services:
   opencloud:
     environment:
@@ -70,6 +78,9 @@ services:
       # the requests of Euro Office carry the catalog of its skills
       # (config/skills), and the model may load the text of one
       EURO_OFFICE_SKILLS: ${LLM_EURO_OFFICE_SKILLS:-true}
+      # images for Euro Office with Mistral's tool image_generation (not on
+      # Mistral's EU endpoint); set to false: switched off
+      EURO_OFFICE_IMAGES: ${LLM_EURO_OFFICE_IMAGES:-true}
       # limits for one request: rounds in which mistral-services runs tools,
       # and searches among them; empty: 5 each
       TOOL_ROUNDS: ${LLM_TOOL_ROUNDS:-}
@@ -91,6 +102,8 @@ services:
       MISTRAL_WEB_SEARCH: ${LLM_MISTRAL_WEB_SEARCH:-true}
       # the model that researches on the web; empty: mistral-large-latest
       MISTRAL_SEARCH_MODEL: ${LLM_MISTRAL_SEARCH_MODEL:-}
+      # the model that has the images of Euro Office made
+      MISTRAL_IMAGE_MODEL: ${LLM_MISTRAL_IMAGE_MODEL:-mistral-large-latest}
     # server.mjs is mounted and read once at start: after a git pull that
     # changes it, `docker compose up -d` leaves the container as it is, so run
     # `docker compose restart mistral-services`.

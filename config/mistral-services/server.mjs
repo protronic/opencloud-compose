@@ -23,7 +23,22 @@
 //               (SearXNG, ai/websearch.yml; on with SEARCH_URL, also without
 //               a key of Mistral): {"query": "…"} gives {"results": [{title,
 //               url, snippet}]}, few and short. Nothing of it goes to Mistral
+//   images      an image from a description       POST {prefix}/v1/images/generations
+//               (Euro Office only, switch EURO_OFFICE_IMAGES), in the shape
+//               of OpenAI's images API, which the AI plugin of Euro Office
+//               speaks. Mistral has no such endpoint: the image comes from
+//               the built-in tool image_generation of its conversations API,
+//               as a file at Mistral that is downloaded and deleted at once
+//               (see generateImage)
 // GET {prefix}/v1/services tells a client which of them are offered.
+//
+// Errors: an answer of the service that is an error has Mistral's shape
+// ({object: "error", message, type, code}), and an error of Mistral is handed
+// on as it is. For an application that shows errors to its users
+// (`userErrors`: Euro Office) each also carries `error: {message, code}`, the
+// field the AI plugin reads, with a German text for the user: /ai-proxy of
+// Euro Office hands every answer on with status 200, so without it the user
+// sees an empty answer (see errorBody, passError and chatWithTools).
 //
 // Limit (MISTRAL_RPM): the requests an application may send in a minute, over
 // all its users; what goes beyond gets 429 with Retry-After (see admit).
@@ -118,6 +133,24 @@ const EURO_OFFICE_AGENT_NOTE =
 // The model that researches on the web, whatever a request names. Not every
 // model Mistral hosts can (GLM-5.4: "does not support builtin connectors").
 const SEARCH_MODEL = env.MISTRAL_SEARCH_MODEL || 'mistral-large-latest';
+// Images for Euro Office (service images); set to false, it is switched off.
+const EURO_OFFICE_IMAGES = !/^(false|0|no|off)$/i.test((env.EURO_OFFICE_IMAGES ?? 'true').trim());
+// The model that drives the conversation in which Mistral's tool
+// image_generation makes the image, whatever a request names.
+const IMAGE_MODEL = env.MISTRAL_IMAGE_MODEL || 'mistral-large-latest';
+// Limit for the characters of the description of an image.
+const IMAGE_PROMPT = 4000;
+// The reasoning efforts Mistral Large 4 accepts (Dec 2026); any other one
+// Mistral refuses. Checked at start for the models whose id starts with
+// mistral-large (see largeEfforts).
+const LARGE_EFFORTS = ['low', 'medium', 'high'];
+
+/** The configured models `id:effort` with an id of Mistral Large and an effort it does not accept. */
+function largeEfforts() {
+  const configured = [...MODELS, ...(EURO_OFFICE_MODEL ? [EURO_OFFICE_MODEL] : []), ...(WEB_SEARCH ? [MODELS.find((model) => model.id === SEARCH_MODEL) ?? {id: SEARCH_MODEL, effort: EFFORT}] : [])];
+  const wrong = configured.filter((model) => model.id.startsWith('mistral-large') && model.effort && !LARGE_EFFORTS.includes(model.effort));
+  return [...new Set(wrong.map((model) => `${model.id}:${model.effort}`))];
+}
 // Set to empty, the document service is switched off.
 const OCR_MODEL = env.MISTRAL_OCR_MODEL ?? 'mistral-ocr-latest';
 const WEB_SEARCH = !/^(|false|0|no|off)$/i.test((env.MISTRAL_WEB_SEARCH ?? 'true').trim());
@@ -165,7 +198,7 @@ const RPM = limitOf(env.MISTRAL_RPM, 0);
 const RATE_WINDOW = Number(env.RATE_WINDOW_MS || 60_000);
 // The services the limit counts: those that go to Mistral or to the search.
 // A request with tools of the server counts once, whatever rounds it takes.
-const LIMITED = ['chat', 'ocr', 'web_search', 'search'];
+const LIMITED = ['chat', 'ocr', 'web_search', 'search', 'images'];
 // Bytes of an answer that is no stream kept to read its usage; a longer one is not counted.
 const USAGE_ANSWER = 64 * 1024 * 1024;
 // Limits for the catalog of the skills in a request, so that it stays a short
@@ -173,6 +206,10 @@ const USAGE_ANSWER = 64 * 1024 * 1024;
 // description.
 const CATALOG_SKILLS = 20;
 const CATALOG_DESCRIPTION = 300;
+// Bytes of an error answer of Mistral read for its message, and the characters
+// of the message handed on.
+const ERROR_ANSWER = 64 * 1024;
+const ERROR_MESSAGE = 500;
 
 /**
  * The applications that may call, each with its key and the services open to
@@ -182,13 +219,15 @@ const CATALOG_DESCRIPTION = 300;
 const APPLICATIONS = [
   {name: 'typst-editor', key: GATEWAY_KEY, services: ['chat', 'ocr', 'web_search', 'web_images', 'skills', 'search']},
   // plainText: the AI plugin of Euro Office appends `content` as a string.
-  // The search is not open to it as an endpoint; the model searches for its
-  // requests with the tool web_search (SERVER_TOOLS).
+  // userErrors: the plugin shows only errors in the field `error` (see
+  // errorBody). The search is not open to it as an endpoint; the model
+  // searches for its requests with the tool web_search (SERVER_TOOLS).
   {
     name: 'euro-office',
     key: EURO_OFFICE_KEY,
-    services: ['chat', 'ocr', 'skills'],
+    services: ['chat', 'ocr', 'skills', 'images'],
     plainText: true,
+    userErrors: true,
     model: EURO_OFFICE_MODEL,
     agentNote: EURO_OFFICE_AGENT_NOTE,
   },
@@ -282,16 +321,35 @@ function skillCatalog(application) {
 
 /** What this service offers with the present configuration. */
 const services = [
-  ...(MISTRAL_KEY ? ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(SKILLS.size ? ['skills'] : [])] : []),
+  ...(MISTRAL_KEY
+    ? ['chat', ...(OCR_MODEL ? ['ocr'] : []), ...(WEB_SEARCH ? ['web_search', 'web_images'] : []), ...(EURO_OFFICE_IMAGES ? ['images'] : []), ...(SKILLS.size ? ['skills'] : [])]
+    : []),
   // The search of this server needs no key of Mistral.
   ...(SEARCH_URL ? ['search'] : []),
 ];
 
+/**
+ * A request this service refuses: the status, the message (English, in the
+ * shape of Mistral's errors) and optional headers. `text`: what the user of an
+ * application with `userErrors` reads instead of the default for the status
+ * (userText), in German.
+ */
 class Refusal extends Error {
-  constructor(status, message, headers) {
+  constructor(status, message, headers, text) {
     super(message);
     this.status = status;
     this.headers = headers;
+    this.text = text;
+  }
+}
+
+/** What the services are called for the users (German), for "… is switched off". */
+const SERVICE_TITLES = {chat: 'Der KI-Assistent', ocr: 'Die Texterkennung (OCR)', images: 'Die Bilderzeugung', skills: 'Die Skills'};
+
+/** A refusal with 404 when the service is not offered with the present configuration. */
+function offered(service) {
+  if (!services.includes(service)) {
+    throw new Refusal(404, `${service} is not offered`, undefined, `${SERVICE_TITLES[service] ?? 'Diese KI-Funktion'} ist auf diesem Server ausgeschaltet.`);
   }
 }
 
@@ -309,7 +367,12 @@ function admit(application, service) {
   if (times.length >= RPM) {
     count('rejected', {application: application.name, service}, 1);
     const wait = Math.max(1, Math.ceil((times[0] + RATE_WINDOW - now) / 1000));
-    throw new Refusal(429, `the limit of ${RPM} requests a minute for ${application.name} is reached; try again in ${wait} s`, {'Retry-After': String(wait)});
+    throw new Refusal(
+      429,
+      `the limit of ${RPM} requests a minute for ${application.name} is reached; try again in ${wait} s`,
+      {'Retry-After': String(wait)},
+      `Zu viele KI-Anfragen: Die Grenze von ${RPM} Anfragen in der Minute ist erreicht. Bitte in ${wait} Sekunden noch einmal versuchen.`,
+    );
   }
   times.push(now);
 }
@@ -329,6 +392,7 @@ const METRICS = {
     'mistral_services_searches_total',
     'Searches: service web_search those Mistral reports for its web search (usage.connectors), search and chat those sent to the search of this server.',
   ],
+  images: ['mistral_services_images_total', 'Images Mistral generated and this service handed out (service images), by application and model.'],
 };
 // Counter -> labels (as written in the output) -> value.
 const counted = new Map(Object.keys(METRICS).map((name) => [name, new Map()]));
@@ -568,9 +632,43 @@ function send(res, status, body, headers = {}) {
   res.end(text);
 }
 
-/** An error in the shape of Mistral's API, so the SDK in the browser reads it like one of Mistral. */
-function refuse(res, status, message, headers) {
-  send(res, status, {object: 'error', message, type: 'mistral_services_error', code: status}, headers);
+/** What the user reads of a refusal without a text of its own, by status, in German. */
+function userText(status, message) {
+  switch (status) {
+    case 400:
+      return `Die Anfrage an den KI-Dienst ist ungültig (${message}).`;
+    case 401:
+      return 'Der KI-Dienst kennt den Schlüssel dieser Anwendung nicht (LLM_EURO_OFFICE_KEY). Bitte wenden Sie sich an die Administration.';
+    case 403:
+      return 'Diese KI-Funktion ist für diese Anwendung nicht freigegeben.';
+    case 404:
+      return 'Diese KI-Funktion gibt es auf diesem Server nicht.';
+    case 413:
+      return 'Die Anfrage ist zu groß für den KI-Dienst.';
+    case 429:
+      return 'Zu viele KI-Anfragen. Bitte gleich noch einmal versuchen.';
+    case 502:
+      return `Mistral ist nicht erreichbar oder hat nicht wie erwartet geantwortet (${message}).`;
+    case 504:
+      return 'Mistral hat zu lange nicht geantwortet. Bitte noch einmal versuchen.';
+    default:
+      return 'Im KI-Dienst ist ein Fehler aufgetreten. Bitte später noch einmal versuchen.';
+  }
+}
+
+/**
+ * An error in the shape of Mistral's API, so the SDK in the browser reads it
+ * like one of Mistral. For an application with `userErrors`, and for a caller
+ * the service does not know (no or a wrong key: it may be Euro Office), also
+ * `error: {message, code}` with the text for the user (`text`, else userText).
+ */
+function errorBody(status, message, application, text) {
+  const shown = !application || application.userErrors;
+  return {object: 'error', message, type: 'mistral_services_error', code: status, ...(shown ? {error: {message: text ?? userText(status, message), code: status}} : {})};
+}
+
+function refuse(res, status, message, {headers, application, text} = {}) {
+  send(res, status, errorBody(status, message, application, text), headers);
 }
 
 /** The application whose key the request presents, or undefined. Every key is compared, each in constant time. */
@@ -670,6 +768,69 @@ async function ask(path, body, signal) {
   }
 }
 
+/** At most ERROR_ANSWER bytes of an error answer of Mistral, as text; the rest is not read. */
+async function errorText(upstream) {
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of upstream.body ?? []) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size >= ERROR_ANSWER) break;
+    }
+  } catch {
+    // Cut: what arrived is the text.
+  }
+  return Buffer.concat(chunks).subarray(0, ERROR_ANSWER).toString('utf8');
+}
+
+/**
+ * The message of an error answer of Mistral, at most ERROR_MESSAGE characters:
+ * `message` when it is a text, the list of a validation error (`detail[].msg`,
+ * also as `message.detail`), else the text of the answer itself.
+ */
+function errorMessage(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Not JSON: the answer of a proxy on the way.
+  }
+  const detail = parsed?.detail ?? parsed?.message?.detail;
+  let message = '';
+  if (typeof parsed?.message === 'string') message = parsed.message;
+  else if (typeof detail === 'string') message = detail;
+  else if (Array.isArray(detail)) message = detail.map((entry) => (typeof entry?.msg === 'string' ? entry.msg : '')).filter(Boolean).join('; ');
+  return {parsed, message: clip(message || text, ERROR_MESSAGE)};
+}
+
+/** What the user reads of an error answer of Mistral. */
+function upstreamText(status, message) {
+  return `Mistral meldet einen Fehler (Status ${status})${message ? `: ${message}` : '.'}`;
+}
+
+/**
+ * Hands an error answer of Mistral on, with its status. For an application
+ * without `userErrors` as it is; for one with them its fields plus
+ * `error: {message, code}`, so that the AI plugin of Euro Office shows it.
+ */
+async function passError(res, upstream, application) {
+  if (!application?.userErrors) {
+    res.writeHead(upstream.status, head(upstream));
+    try {
+      for await (const chunk of upstream.body ?? []) res.write(chunk);
+    } catch {
+      // Cut by either side; whatever arrived was handed on.
+    }
+    res.end();
+    return;
+  }
+  const text = await errorText(upstream);
+  const {parsed, message} = errorMessage(text);
+  const fields = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {object: 'error', message, type: 'mistral_error', code: upstream.status};
+  send(res, upstream.status, {...fields, error: {message: upstreamText(upstream.status, message), code: upstream.status}});
+}
+
 /** The head of an answer handed on from Mistral. */
 function head(upstream) {
   return {
@@ -694,14 +855,15 @@ async function forward(req, res, route, application) {
   let upstream;
   try {
     upstream = await ask(route.path, body, abort.signal);
+    if (!upstream.ok) return await passError(res, upstream, application);
   } catch (err) {
     if (abort.signal.aborted) return;
     throw err;
   }
   res.writeHead(upstream.status, head(upstream));
   try {
-    const chunks = upstream.ok ? metered(upstream, labels) : (upstream.body ?? []);
-    if (application.plainText && route.service === 'chat' && upstream.ok) await forwardPlain(upstream, res, chunks);
+    const chunks = metered(upstream, labels);
+    if (application.plainText && route.service === 'chat') await forwardPlain(upstream, res, chunks);
     else for await (const chunk of chunks) res.write(chunk);
   } catch {
     // Cut by either side; whatever arrived was handed on.
@@ -904,9 +1066,11 @@ async function chatWithTools(res, body, application, tools, signal, labels) {
       const upstream = await ask('/v1/chat/completions', {...body, messages, ...choice}, signal);
       if (!upstream.ok) {
         // In a running stream the status is out already: the catch below ends it with an error event.
-        if (res.headersSent) throw new Refusal(502, `Mistral answers with status ${upstream.status}`);
-        res.writeHead(upstream.status, head(upstream));
-        for await (const chunk of upstream.body ?? []) res.write(chunk);
+        if (res.headersSent) {
+          const {message} = errorMessage(await errorText(upstream));
+          throw new Refusal(502, `Mistral answers with status ${upstream.status}`, undefined, upstreamText(upstream.status, message));
+        }
+        await passError(res, upstream, application);
         break;
       }
       if (body.stream && !res.headersSent) res.writeHead(upstream.status, head(upstream));
@@ -929,8 +1093,14 @@ async function chatWithTools(res, body, application, tools, signal, labels) {
     if (!res.headersSent) throw err;
     // A stream that began cannot change its status: an error event ends it.
     if (!(err instanceof Refusal)) console.error(`error: ${err?.message ?? err}`);
-    const message = err instanceof Refusal ? err.message : 'internal error';
-    res.write(`data: ${JSON.stringify({object: 'error', message, type: 'mistral_services_error', code: err instanceof Refusal ? err.status : 500})}\n\n`);
+    const refusal = err instanceof Refusal ? err : new Refusal(500, 'internal error');
+    const event = errorBody(refusal.status, refusal.message, application, refusal.text);
+    // The AI plugin of Euro Office checks only the first JSON object of what one
+    // read of the stream brings for `error` (and then shows the message); a
+    // later one it reads as a chunk of the answer. So the event also carries
+    // the message as the last piece of text: one way or the other it is seen.
+    if (event.error) event.choices = [{index: 0, delta: {content: `\n\n${event.error.message}`}, finish_reason: 'stop'}];
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
   }
   res.end();
 }
@@ -1180,6 +1350,242 @@ async function search(req, res, application) {
   send(res, 200, {results});
 }
 
+// --- Images of Mistral for Euro Office ------------------------------------------
+
+// Bytes of the answer of the conversation that makes an image (the image is no part of it).
+const IMAGE_ANSWER = 4 * 1024 * 1024;
+// Time for deleting the file of an image at Mistral; it runs also when the caller gave up.
+const DELETE_TIMEOUT = 10_000;
+// What Mistral's tool may deliver. PNG and JPEG go to the plugin as raw
+// Base64, which it inserts as they are; other types as a data URL.
+const GENERATED_TYPES = IMAGE_TYPES.filter((entry) => entry.type !== 'image/gif');
+
+/** The size the caller asks for, as a hint for the model: the format and the pixels. Numbers out of range give none. */
+function sizeHint(width, height) {
+  const valid = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 16 && value <= 8192;
+  if (!valid(width) || !valid(height)) return '';
+  const ratio = width / height;
+  const format = ratio > 1.15 ? 'im Querformat' : ratio < 1 / 1.15 ? 'im Hochformat' : 'quadratisch';
+  return `, ${format}, etwa ${Math.round(width)} × ${Math.round(height)} Pixel`;
+}
+
+/** What the model is asked for: one image for the description, no text. */
+function imageInstruction(prompt, width, height) {
+  return (
+    `Erzeuge mit dem Werkzeug zur Bilderzeugung genau ein Bild nach der Beschreibung unten${sizeHint(width, height)}. ` +
+    'Erzeuge nur dieses eine Bild. Eine Antwort in Textform ist nicht nötig; stelle keine Rückfragen.\n\n' +
+    `Beschreibung:\n${prompt.trim()}`
+  );
+}
+
+/**
+ * The address of an image Mistral names, as it may be fetched: https on
+ * mistral.ai or one of its subdomains, or the address of Mistral's API
+ * (MISTRAL_API_BASE). Every other host is refused, so that no answer can make
+ * this service fetch from elsewhere.
+ */
+function mistralAddress(value) {
+  let url;
+  try {
+    url = new URL(String(value));
+  } catch {
+    throw new Refusal(502, 'Mistral named no valid address of the image');
+  }
+  const api = url.origin === new URL(UPSTREAM).origin;
+  const mistral = url.protocol === 'https:' && /^(.+\.)?mistral\.ai$/i.test(url.hostname) && (!url.port || url.port === '443');
+  if (url.username || url.password || !(api || mistral)) {
+    throw new Refusal(502, `Mistral named an address of the image outside mistral.ai (${url.host}); it is not fetched`, undefined, 'Mistral hat das Bild an einer fremden Adresse abgelegt; es wird nicht geladen.');
+  }
+  return url;
+}
+
+/** The address in `info.result` of the execution of Mistral's tool: a JSON text (or object) with `url`, or the address itself. */
+function resultAddress(result) {
+  let value = result;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return /^https?:\/\//i.test(result) ? result : undefined;
+    }
+  }
+  return typeof value?.url === 'string' && value.url ? value.url : undefined;
+}
+
+/** An image of an answer: at most MAX_IMAGE bytes, PNG, JPEG or WebP by its first bytes. `where`: for the message. */
+async function imageBody(answer, where) {
+  if (!answer.ok) {
+    await answer.body?.cancel();
+    throw new Refusal(502, `${where} answers with status ${answer.status}`);
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of answer.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_IMAGE) throw new Refusal(502, `the image is larger than ${Math.round(MAX_IMAGE / 1024 / 1024)} MB`);
+    chunks.push(chunk);
+  }
+  const body = Buffer.concat(chunks);
+  const image = GENERATED_TYPES.find((entry) => entry.test(body));
+  if (!image) throw new Refusal(502, `${where} delivered no PNG, JPEG or WebP image`);
+  return {type: image.type, body};
+}
+
+/** The image as the plugin takes it in `b64_json`. */
+function encoded({type, body}) {
+  const base64 = body.toString('base64');
+  return ['image/png', 'image/jpeg'].includes(type) ? base64 : `data:${type};base64,${base64}`;
+}
+
+/** Downloads a file of Mistral (Files API). */
+async function downloadFile(id, signal) {
+  let answer;
+  try {
+    answer = await fetch(`${UPSTREAM}/v1/files/${encodeURIComponent(id)}/content`, {headers: {Authorization: `Bearer ${MISTRAL_KEY}`}, signal});
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new Refusal(502, `Mistral is not reachable: ${err?.cause?.code ?? err?.message ?? err}`);
+  }
+  return imageBody(answer, 'the download of the image at Mistral');
+}
+
+/**
+ * Deletes a file at Mistral, which keeps it 30 days otherwise. Best effort: a
+ * failure is a line in the log (the id of the file, no contents), the answer
+ * to the caller goes on.
+ */
+async function deleteFile(id) {
+  const failed = (reason) => console.error(`mistral-services: image file ${id} not deleted at Mistral (${reason}); Mistral deletes it after 30 days`);
+  try {
+    const answer = await fetch(`${UPSTREAM}/v1/files/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: {Authorization: `Bearer ${MISTRAL_KEY}`},
+      signal: AbortSignal.timeout(DELETE_TIMEOUT),
+    });
+    await answer.body?.cancel();
+    if (!answer.ok) failed(`status ${answer.status}`);
+  } catch (err) {
+    failed(err?.cause?.code ?? err?.name ?? 'error');
+  }
+}
+
+/** Fetches an image from an address Mistral names (see mistralAddress), redirects checked the same way. */
+async function fetchMistralImage(address, signal) {
+  let url = mistralAddress(address);
+  for (let hop = 0; hop < 4; hop++) {
+    // Mistral's key only goes to its API.
+    const api = url.origin === new URL(UPSTREAM).origin;
+    let answer;
+    try {
+      answer = await fetch(url, {headers: api ? {Authorization: `Bearer ${MISTRAL_KEY}`} : {}, redirect: 'manual', signal});
+    } catch (err) {
+      if (signal.aborted) throw err;
+      throw new Refusal(502, `${url.host} is not reachable: ${err?.cause?.code ?? err?.message ?? err}`);
+    }
+    const location = answer.headers.get('location');
+    if (answer.status >= 300 && answer.status < 400 && location) {
+      await answer.body?.cancel();
+      url = mistralAddress(new URL(location, url).href);
+      continue;
+    }
+    return imageBody(answer, url.host);
+  }
+  throw new Refusal(502, 'too many redirects for the image');
+}
+
+/**
+ * The image of a conversation in which Mistral's tool image_generation ran.
+ * First a file of the tool (a chunk `tool_file` of a `message.output` entry):
+ * downloaded, then every such file is deleted at Mistral. Else an address in
+ * `info.result` of the `tool.execution` entry (Mistral Large 4 may answer so),
+ * fetched from Mistral's hosts only. No image: a refusal with 502 that names
+ * what the model wrote.
+ */
+async function imageOf(answer, signal) {
+  const files = [];
+  let text = '';
+  let address;
+  for (const entry of Array.isArray(answer?.outputs) ? answer.outputs : []) {
+    if (entry?.type === 'message.output') {
+      const chunks = typeof entry.content === 'string' ? [{type: 'text', text: entry.content}] : Array.isArray(entry.content) ? entry.content : [];
+      for (const chunk of chunks) {
+        if (chunk?.type === 'tool_file' && chunk.tool === 'image_generation' && typeof chunk.file_id === 'string' && chunk.file_id) files.push(chunk.file_id);
+        else if (chunk?.type === 'text' && typeof chunk.text === 'string') text += chunk.text;
+      }
+    } else if (entry?.type === 'tool.execution' && entry.name === 'image_generation') {
+      address ??= resultAddress(entry.info?.result);
+    }
+  }
+  if (files.length) {
+    try {
+      return encoded(await downloadFile(files[0], signal));
+    } finally {
+      await Promise.all([...new Set(files)].map(deleteFile));
+    }
+  }
+  if (address) return encoded(await fetchMistralImage(address, signal));
+  const said = clip(text, 300);
+  throw new Refusal(
+    502,
+    `Mistral returned no image${said ? `; the model answered: ${said}` : ''}`,
+    undefined,
+    `Mistral hat kein Bild erzeugt.${said ? ` Antwort des Modells: ${said}` : ' Bitte die Beschreibung ändern und noch einmal versuchen.'}`,
+  );
+}
+
+/** The answer of the conversation, as JSON, at most IMAGE_ANSWER bytes; anything else is a refusal with 502. */
+async function conversationAnswer(upstream) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of upstream.body ?? []) {
+    size += chunk.length;
+    if (size > IMAGE_ANSWER) throw new Refusal(502, 'the answer of Mistral to the image request is too large');
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new Refusal(502, 'the answer of Mistral to the image request is not JSON');
+  }
+}
+
+/**
+ * POST /v1/images/generations, as the AI plugin of Euro Office sends it
+ * ({model, prompt, width, height, n, response_format}): `prompt` is required,
+ * `width` and `height` are a hint for the format, the rest is ignored (one
+ * image, the model is IMAGE_MODEL). Mistral has no endpoint for images: the
+ * image comes from a conversation with its built-in tool image_generation,
+ * nothing stored (store false; the file of the image is deleted once it is
+ * downloaded). Answer as OpenAI's images API: {created, data: [{b64_json}]}.
+ */
+async function generateImage(req, res, application) {
+  const {prompt, width, height} = object(await readJson(req));
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    throw new Refusal(400, 'prompt must be a text', undefined, 'Für das Bild fehlt die Beschreibung. Markieren Sie den Text, der das Bild beschreibt.');
+  }
+  if (prompt.length > IMAGE_PROMPT) {
+    throw new Refusal(400, `prompt must be at most ${IMAGE_PROMPT} characters`, undefined, `Die Beschreibung für das Bild ist zu lang: höchstens ${IMAGE_PROMPT} Zeichen.`);
+  }
+  // The caller gave up: stop the request at Mistral too (a file already made is still deleted).
+  const abort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) abort.abort();
+  });
+  const body = {model: IMAGE_MODEL, inputs: imageInstruction(prompt, width, height), tools: [{type: 'image_generation'}], store: false, stream: false};
+  try {
+    const upstream = await ask('/v1/conversations', body, abort.signal);
+    if (!upstream.ok) return await passError(res, upstream, application);
+    const answer = await conversationAnswer(upstream);
+    countUsage(answer, {application: application.name, service: 'images', model: IMAGE_MODEL});
+    const image = await imageOf(answer, abort.signal);
+    count('images', {application: application.name, model: IMAGE_MODEL}, 1);
+    send(res, 200, {created: Math.floor(Date.now() / 1000), data: [{b64_json: image}]});
+  } catch (err) {
+    if (abort.signal.aborted) return;
+    throw err;
+  }
+}
+
 async function handle(req, res) {
   const path = (req.url ?? '').split('?')[0];
   if (req.method === 'GET' && path === '/healthz') return send(res, 200, {status: 'ok'});
@@ -1191,8 +1597,9 @@ async function handle(req, res) {
   if (!path.startsWith(`${PREFIX}/`)) return refuse(res, 404, 'not found');
   const application = authorized(req);
   if (!application) return refuse(res, 401, 'unauthorized');
-  // For the log line and the counters.
+  // For the log line, the counters and the shape of an error.
   req.application = application.name;
+  req.caller = application;
   const open = (service) => {
     req.service = service;
     if (!application.services.includes(service)) throw new Refusal(403, `${service} is not open to ${application.name}`);
@@ -1210,32 +1617,38 @@ async function handle(req, res) {
   }
   if (endpoint === 'POST /v1/web_image') {
     open('web_images');
-    if (!services.includes('web_images')) return refuse(res, 404, 'web_images is not offered');
+    offered('web_images');
     return webImage(req, res);
   }
   if (endpoint === 'POST /v1/search') {
     open('search');
-    if (!services.includes('search')) return refuse(res, 404, 'search is not offered');
+    offered('search');
     admit(application, 'search');
     return search(req, res, application);
+  }
+  if (endpoint === 'POST /v1/images/generations') {
+    open('images');
+    offered('images');
+    admit(application, 'images');
+    return generateImage(req, res, application);
   }
   // The skills, as read at start: the list, and one with its text. The name
   // is only looked up among them, never used as a path.
   if (endpoint === 'GET /v1/skills' || endpoint.startsWith('GET /v1/skills/')) {
     open('skills');
-    if (!services.includes('skills')) return refuse(res, 404, 'skills is not offered');
+    offered('skills');
     if (endpoint === 'GET /v1/skills') {
       return send(res, 200, {skills: [...SKILLS.values()].map(({name, description}) => ({name, description}))});
     }
     const name = endpoint.slice('GET /v1/skills/'.length);
     const skill = SKILL_NAME.test(name) ? SKILLS.get(name) : undefined;
-    if (!skill) return refuse(res, 404, 'unknown skill');
+    if (!skill) throw new Refusal(404, 'unknown skill');
     return send(res, 200, {name: skill.name, description: skill.description, text: skill.text});
   }
   const route = ROUTES[endpoint];
-  if (!route) return refuse(res, 404, 'not found');
+  if (!route) throw new Refusal(404, 'not found');
   open(route.service);
-  if (!services.includes(route.service)) return refuse(res, 404, `${route.service} is not offered`);
+  offered(route.service);
   admit(application, route.service);
   await forward(req, res, route, application);
 }
@@ -1258,7 +1671,8 @@ const server = createServer((req, res) => {
     const status = err instanceof Refusal ? err.status : 500;
     if (!(err instanceof Refusal)) console.error(`error: ${err?.message ?? err}`);
     if (res.headersSent) res.end();
-    else refuse(res, status, err instanceof Refusal ? err.message : 'internal error', err instanceof Refusal ? err.headers : undefined);
+    else if (err instanceof Refusal) refuse(res, status, err.message, {headers: err.headers, application: req.caller, text: err.text});
+    else refuse(res, status, 'internal error', {application: req.caller});
   });
 });
 
@@ -1269,7 +1683,8 @@ server.listen(PORT, () => {
   }
   const models = MODELS.map((model) => (model.effort ? `${model.id} (${model.effort})` : model.id)).join(', ');
   const research = services.includes('web_search') ? `, research with ${SEARCH_MODEL}` : '';
-  const mistral = MISTRAL_KEY ? ` with ${models}${research}` : ' (LLM_MISTRAL_API_KEY is not set)';
+  const images = services.includes('images') ? `, images with ${IMAGE_MODEL}` : '';
+  const mistral = MISTRAL_KEY ? ` with ${models}${research}${images}` : ' (LLM_MISTRAL_API_KEY is not set)';
   const offered = `offering ${services.join(', ') || 'nothing'}${mistral}`;
   const callers = APPLICATIONS.filter((application) => application.key).map((application) => {
     const {name, model} = application;
@@ -1286,6 +1701,13 @@ server.listen(PORT, () => {
     }
   }
   if (RPM) console.log(`mistral-services: at most ${RPM} requests a minute for each application`);
+  const efforts = largeEfforts();
+  if (efforts.length) {
+    console.error(
+      `mistral-services: Mistral Large accepts only the reasoning efforts ${LARGE_EFFORTS.join(', ')}; ` +
+        `Mistral will refuse ${efforts.join(', ')} (LLM_MISTRAL_MODELS, LLM_MISTRAL_EFFORT, LLM_EURO_OFFICE_MODEL).`,
+    );
+  }
   console.log(`mistral-services: ${offered}, open to ${callers.join(', ') || 'nobody'}, listening on ${PORT}`);
 });
 

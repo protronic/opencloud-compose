@@ -27,6 +27,46 @@ The skills (`config/skills/`, see [its README](../config/skills/README.md))
 carry the know-how for recurring tasks and are handed out by
 `mistral-services`.
 
+## Services of `mistral-services`
+
+What the door offers, below `/llm/mistral/`, and to whom:
+
+| Service | Endpoint | typst-editor | Euro Office |
+|---|---|---|---|
+| `chat`: requests to the model | `POST /v1/chat/completions` | yes | yes, with the tools `web_search` and `load_skill` of the server |
+| `ocr`: document service | `POST /v1/ocr` | yes | yes |
+| `web_search`: Mistral's web search | `POST /v1/conversations` | yes | no |
+| `web_images`: images the research names | `POST /v1/web_image` | yes | no |
+| `skills` | `GET /v1/skills`, `GET /v1/skills/<name>` | yes | through `load_skill` |
+| `search`: the search of this server | `POST /v1/search` | yes | through `web_search` |
+| `images`: image generation | `POST /v1/images/generations` | no | yes ("Text to Image") |
+
+`GET /v1/services` tells a caller which of them are offered to it.
+
+**Image generation.** Mistral has no endpoint for images. `mistral-services`
+takes the request of the AI plugin (OpenAI's format: `prompt`, `width`,
+`height`) and starts a conversation of `LLM_MISTRAL_IMAGE_MODEL` (default
+`mistral-large-latest`) with Mistral's built-in tool `image_generation`
+(`store: false`). The tool leaves the image as a file at Mistral;
+`mistral-services` downloads it, deletes the file at once and answers with the
+image as Base64. Should Mistral name an address of the image instead, it is
+fetched only from `https` addresses on `mistral.ai` (or the address of
+`LLM_MISTRAL_API_BASE`). One image per request; the description may have
+4000 characters. The counter `mistral_services_images_total` counts the images.
+
+**Errors in Euro Office.** `/ai-proxy` of Euro Office hands every answer on
+with status 200, and the plugin only shows an error that comes in the field
+`error`. So every error answer for Euro Office carries `error: {message,
+code}` with a German text: refusals of `mistral-services` (limit, service
+switched off, a request that is not valid) and errors of Mistral (with
+Mistral's message, at most 500 characters). An answer that is already
+streaming ends with an event that has `error` and the same message as the
+last piece of text: the plugin checks only the first JSON object of what one
+read of the stream brings for `error`, so the message appears either as an
+error or at the end of the answer. A request without a valid key gets the
+field as well, since it may come from Euro Office. The answers to the
+typst-editor are unchanged.
+
 ## Modules
 
 Each module is one entry in `COMPOSE_FILE` (`.env`), in this order:
@@ -82,7 +122,11 @@ Each application is switched off by emptying its key in `.env`, followed by
 Single services have their own switches: `LLM_MISTRAL_OCR_MODEL=` (set empty)
 for the document service, `LLM_MISTRAL_WEB_SEARCH=false` for Mistral's web
 search in the typst-editor, `LLM_EURO_OFFICE_WEB_SEARCH=false` and
-`LLM_EURO_OFFICE_SKILLS=false` for search and skills in Euro Office.
+`LLM_EURO_OFFICE_SKILLS=false` for search and skills in Euro Office, and
+`LLM_EURO_OFFICE_IMAGES=false` for image generation in Euro Office. With
+image generation off, "Text to Image" stays in the menu of the plugin; it
+shows "Die Bilderzeugung ist auf diesem Server ausgeschaltet." instead of an
+image.
 
 ## EU endpoint
 
@@ -109,16 +153,18 @@ read on 8 Dec 2026):
   calling is the only tool. Mistral's web search, which the typst-editor uses
   through the Conversations API ("Recherchieren"), therefore does not work
   there: set `LLM_MISTRAL_WEB_SEARCH=false` together with the address. The
-  search of this server and the skills in Euro Office use function calling
-  and are not affected.
+  same holds for image generation in Euro Office (Conversations API, tool
+  `image_generation`, Files API): set `LLM_EURO_OFFICE_IMAGES=false` as well.
+  The search of this server and the skills in Euro Office use function
+  calling and are not affected.
 - The page does not name the document service (`/v1/ocr`). Whether "Text
   auslesen" and the OCR of Euro Office work there has to be tried.
 - Account, keys, billing and usage statistics are not made regional by it.
 - Where a request is processed and whether its content is kept are separate
   settings (see "Data at Mistral").
 
-To change it: set `LLM_MISTRAL_API_BASE` (and `LLM_MISTRAL_WEB_SEARCH=false`)
-in `.env`, run `docker compose up -d`, then repeat the acceptance of the
+To change it: set `LLM_MISTRAL_API_BASE` (and `LLM_MISTRAL_WEB_SEARCH=false`,
+`LLM_EURO_OFFICE_IMAGES=false`) in `.env`, run `docker compose up -d`, then repeat the acceptance of the
 typst-editor (one request per model, "Text auslesen") and of Euro Office (list
 below). To go back, empty the variable and run `docker compose up -d`.
 
@@ -136,11 +182,23 @@ the Conversations API, so not Mistral's web search of the typst-editor
 Labs or Public Preview are excluded. Open: whether this applies to the models
 of other makers Mistral hosts (GLM, DeepSeek); the page does not say.
 
+Image generation in Euro Office is outside ZDR as well: it uses the
+Conversations API, and the image is a file in Mistral's Files API. According
+to Mistral's documentation the images are made by a third-party provider (not
+named), which gets the description and marks the images itself; files are
+kept 30 days unless they are deleted earlier. `mistral-services` deletes the
+file right after the download. If that fails, the log says
+`image file <id> not deleted at Mistral`; delete it in the Mistral console or
+let it expire. A request the user gives up while the image is being made can
+leave a file whose id `mistral-services` never learns; it expires the same
+way. Switch image generation off with `LLM_EURO_OFFICE_IMAGES=false` where
+this is not acceptable.
+
 ## Limits, counters and costs
 
 `LLM_MISTRAL_RPM` limits the requests of each application in a minute.
-`mistral-services` counts requests, tokens, pages of the document service and
-searches, without contents, users or search terms, and hands the counters out
+`mistral-services` counts requests, tokens, pages of the document service,
+searches and generated images, without contents, users or search terms, and hands the counters out
 under `http://mistral-services:8080/metrics` in the Docker network. The
 metrics, the entry for Prometheus and the formulas for the costs of a month
 are in `.env.example` at `LLM_MISTRAL_RPM`. The spending limit in the Mistral
@@ -188,6 +246,17 @@ Euro Office and after raising the plugin.
 - [ ] The typst-editor works as before.
 - [ ] With `ai/websearch.yml`: a question that needs current information is
       answered with sources.
+- [ ] Image generation: select a short description in a text document, then
+      in the context menu "AI" → "Bild" → "Text zu Bild" ("Image" → "Text to
+      Image"). The image is inserted, the settings dialog of the plugin does
+      not open. `docker compose logs mistral-services` shows
+      `POST /llm/mistral/v1/images/generations 200` and no
+      `not deleted at Mistral`.
+- [ ] Errors are shown: empty `LLM_MISTRAL_API_KEY` in `.env`, run
+      `docker compose up -d`, then ask the chat something and run "Text zu
+      Bild". The plugin shows a message ("… ist auf diesem Server
+      ausgeschaltet.") instead of an empty answer. Put the key back and run
+      `docker compose up -d` again.
 
 ## Raising the AI plugin
 
