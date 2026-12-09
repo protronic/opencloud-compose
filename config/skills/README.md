@@ -111,6 +111,10 @@ them to its requests to the model (`/v1/chat/completions`):
   for Euro Office nothing is added either. Requests of the typst-editor are
   never changed: there the user picks the skill.
 
+The plugin does not show the skills. Showing them on its welcome screen needs
+a change of the plugin: see "Open: pull request at the plugin upstream" in
+[`ai/README.md`](../../ai/README.md#open-pull-request-at-the-plugin-upstream).
+
 ## Names
 
 - `name` equals the name of the folder.

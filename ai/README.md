@@ -235,6 +235,32 @@ The format of the settings (`aiSettings`, version 3) belongs to the plugin. If
 a new commit changes it, the config `euro-office-ai` in `ai/euro-office.yml`
 has to follow in the same pull request.
 
+## Open: pull request at the plugin upstream
+
+Not done yet: a pull request at <https://github.com/Euro-Office/plugins> that
+makes the buttons of the welcome screen of the AI plugin configurable.
+
+- **Why:** the skills for Euro Office work, but no user sees them: the model
+  loads them itself (see [Skills, "Euro Office"](../config/skills/README.md#euro-office)).
+  The welcome screen is the place to show them. Its nine buttons ("Blog
+  post", …) are fixed in the code and no setting supplies them (checked at
+  the pinned commit `6161737` and at `b5cf493` of 2026-12-08).
+- **Where:** the list `WELCOME_BUTTONS` in
+  `sdkjs-plugins/content/ai/.dev/sidebar/src/App.tsx`, pairs of label and the
+  start of a sentence that a click puts into the input field. It is compiled
+  into `sidebar/sidebar.js`.
+- **Proposal:** read the list from the settings the server supplies, for
+  example an optional entry of `aiSettings` with the same pairs, and keep the
+  fixed list as the default.
+- **Until it is merged:** the plugin stays unchanged. This repository does
+  not patch it while packing: the patch would hang on minified code and the
+  plugin is AGPL-3.0-only.
+- **Afterwards:** raise the plugin (see above) and fill the new setting in
+  the config `euro-office-ai` in `ai/euro-office.yml` with the skills for
+  Euro Office. Still to decide then: the label of a skill (they only have
+  technical names like `pruefanweisung`) and whether the skills replace the
+  nine buttons or join them.
+
 ## Tests
 
 ```sh
