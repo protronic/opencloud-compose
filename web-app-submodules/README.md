@@ -14,6 +14,7 @@ pdf-annotator/dist/web                   →   OC_APPS_DIR/pdf-annotator/
 web-app-typst/typst-editor/dist/web      →   OC_APPS_DIR/typst-editor/
 flowberry/dist/web                       →   OC_APPS_DIR/flowberry/
 emlviewer/dist/web                       →   OC_APPS_DIR/emlviewer/
+md-preview/dist/web                      →   OC_APPS_DIR/md-preview/
 web-app-presentation-viewer/dist/mdpresentation-viewer/   →   OC_APPS_DIR/mdpresentation-viewer/
 external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<name>/  (deploy-built-apps.sh)
                                                               ↓
@@ -56,6 +57,13 @@ external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<na
   inlined `cid:` images and blocked remote content, attachments (download or save next to the
   `.eml`), print / PDF via the browser print dialog. OpenCloud port of the Nextcloud Eml Viewer by
   newroco - everything runs client-side (postal-mime + DOMPurify), no server component needed
+- **`md-preview`** ([protronic/web-app-md-preview](https://github.com/protronic/web-app-md-preview))
+  shows Markdown files (`.md`) the way GitHub renders a README, to check a README before it is
+  published: GitHub Flavored Markdown, alerts (`> [!NOTE]`), math, mermaid diagrams, syntax
+  highlighting and the GitHub stylesheet. Relative images and links resolve against the file's
+  folder, absolute ones against the root of the space; it also works in public links. It is
+  offered under "Open with" only, so the default app for `.md` stays unchanged. External images
+  (badges) are blocked by OpenCloud's content security policy and shown as a note
 - **Build output** stays in each submodule's `dist/` directory (`dist/web` for blockberry-editor)
 - **`OC_APPS_DIR`** is the directory OpenCloud reads extensions from (default: `./config/opencloud/apps`)
 - The build script **cleans** `OC_APPS_DIR` (except `.gitkeep`) and **copies** each built app into it (no symlinks)

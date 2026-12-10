@@ -45,6 +45,7 @@ STANDALONE_PNPM_SUBMODULES=(
   "typst-editor|web-app-typst/typst-editor|dist/web"
   "flowberry|flowberry|dist/web"
   "emlviewer|emlviewer|dist/web"
+  "md-preview|md-preview|dist/web"
 )
 
 if [[ -f "${ROOT_DIR}/.env" ]]; then
@@ -85,6 +86,7 @@ BB_GIT_COMMIT="$(resolve_git_commit "${SUBMODULES_DIR}/blockberry-editor" "${BB_
 TYPST_GIT_COMMIT="$(resolve_git_commit "${SUBMODULES_DIR}/web-app-typst/typst-editor" "${TYPST_GIT_COMMIT:-}")"
 EMLVIEWER_GIT_COMMIT="$(resolve_git_commit "${SUBMODULES_DIR}/emlviewer" "${EMLVIEWER_GIT_COMMIT:-}")"
 FLOWBERRY_GIT_COMMIT="$(resolve_git_commit "${SUBMODULES_DIR}/flowberry" "${FLOWBERRY_GIT_COMMIT:-}")"
+MDPREVIEW_GIT_COMMIT="$(resolve_git_commit "${SUBMODULES_DIR}/md-preview" "${MDPREVIEW_GIT_COMMIT:-}")"
 
 # typst-editor: space with the shared templates, baked into the build as the
 # default for the app option templateSpace (see .env.example). Empty: none.
@@ -115,6 +117,7 @@ Standalone submodule repos (aliases in parentheses):
   typst-editor (web-app-typst)
   flowberry — private submodule (protronic/flowberry)
   emlviewer (eml-viewer, eml) — .eml e-mail preview
+  md-preview (web-app-md-preview) — GitHub-style Markdown preview
   mdpresentation-viewer (presentation-viewer, web-app-presentation-viewer)
 
 Options:
@@ -214,6 +217,11 @@ resolve_app_name() {
     fi
 
     if [[ "${deploy_name}" == "emlviewer" && ("${input}" == "eml-viewer" || "${input}" == "eml") ]]; then
+      echo "${deploy_name}"
+      return 0
+    fi
+
+    if [[ "${deploy_name}" == "md-preview" && "${input}" == "web-app-md-preview" ]]; then
       echo "${deploy_name}"
       return 0
     fi
@@ -330,7 +338,7 @@ run_pnpm_build() {
   if [[ "${NATIVE}" == true ]]; then
     (
       cd "${source_dir}"
-      export CI=true PDFA_GIT_COMMIT BB_GIT_COMMIT TYPST_GIT_COMMIT EMLVIEWER_GIT_COMMIT FLOWBERRY_GIT_COMMIT
+      export CI=true PDFA_GIT_COMMIT BB_GIT_COMMIT TYPST_GIT_COMMIT EMLVIEWER_GIT_COMMIT FLOWBERRY_GIT_COMMIT MDPREVIEW_GIT_COMMIT
       export TYPST_TEMPLATE_SPACE
       # shellcheck disable=SC2086
       pnpm install ${install_flags}
@@ -349,6 +357,7 @@ run_pnpm_build() {
     -e TYPST_TEMPLATE_SPACE="${TYPST_TEMPLATE_SPACE}" \
     -e EMLVIEWER_GIT_COMMIT="${EMLVIEWER_GIT_COMMIT}" \
     -e FLOWBERRY_GIT_COMMIT="${FLOWBERRY_GIT_COMMIT}" \
+    -e MDPREVIEW_GIT_COMMIT="${MDPREVIEW_GIT_COMMIT}" \
     -v "${mount_dir}:/work" \
     -w "${work_dir}" \
     "${PNPM_IMAGE}" \
