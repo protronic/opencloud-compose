@@ -1,0 +1,146 @@
+---
+# AI plugin for Euro Office. Needs weboffice/euro-office.yml and
+# ai/mistral-services.yml in COMPOSE_FILE and comes after
+# weboffice/euro-office.yml.
+# The image of Euro Office ships no plugins. The one-shot container
+# euro-office-ai-plugin downloads one pinned commit of Euro-Office/plugins,
+# checks the archive against a SHA-256, packs the AI plugin with the pack
+# script of that repository and writes it into two volumes
+# (config/euro-office/ai-plugin.sh). euro-office mounts them read-only into
+# sdkjs-plugins/: the plugin as ai/ and the helpers its pages load as v1/, so
+# nothing is loaded from onlyoffice.github.io. The plugin is AGPL-3.0-only: it
+# is mounted unchanged and none of its code is part of this repository.
+# Volumes that already hold the pinned commit are left as they are, so a
+# restart needs no network. To change the commit, set
+# EURO_OFFICE_AI_PLUGIN_REF and EURO_OFFICE_AI_PLUGIN_SHA256, then run
+# `docker compose up -d` and `docker compose restart euro-office`.
+# The settings of the plugin come from the server (aiSettings in the config
+# euro-office-ai below, format of the example .dev/docker/compose.ai.yml of the
+# plugin): the plugin is on for every user, its settings button is gone and
+# the browser holds no key. It sends every request to /ai-proxy of Euro
+# Office, which checks the session of the document, puts in
+# LLM_EURO_OFFICE_KEY and hands on only to the address of the provider:
+# mistral-services (ai/mistral-services.yml), chat/completions for chat,
+# summarization, translation, text analysis and vision, ocr for OCR,
+# images/generations for image generation ("Text to Image" and the tools of
+# the chat that insert images). Without LLM_EURO_OFFICE_KEY mistral-services
+# refuses these requests. After a change of the key, `docker compose up -d`
+# recreates euro-office with the new file.
+services:
+  euro-office:
+    depends_on:
+      euro-office-ai-plugin:
+        condition: service_completed_successfully
+    volumes:
+      - euro-office-ai-plugin:/var/www/euro-office/documentserver/sdkjs-plugins/ai:ro
+      - euro-office-plugins-v1:/var/www/euro-office/documentserver/sdkjs-plugins/v1:ro
+    configs:
+      # read after local.json, which the image writes at start (node-config, NODE_ENV=production-linux)
+      - source: euro-office-ai
+        target: /etc/euro-office/documentserver/local-production-linux.json
+
+  euro-office-ai-plugin:
+    image: ${EURO_OFFICE_AI_PLUGIN_DOCKER_IMAGE:-python}:${EURO_OFFICE_AI_PLUGIN_DOCKER_TAG:-3.15.2-alpine}
+    networks:
+      opencloud-net:
+    # the image only brings Python and the shell tools the script needs
+    command: ["sh", "/etc/euro-office/ai-plugin.sh", "/plugins"]
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PLUGIN_REF: ${EURO_OFFICE_AI_PLUGIN_REF:-6161737422e45986caeb3b3004775ac7c8e76a70}
+      PLUGIN_SHA256: ${EURO_OFFICE_AI_PLUGIN_SHA256:-e76a408ba0a6ebf37239d7b0b74e1951a410a32fd8159daa5a9b388ebcf275a3}
+    volumes:
+      - ./config/euro-office/ai-plugin.sh:/etc/euro-office/ai-plugin.sh:ro
+      - euro-office-ai-plugin:/plugins/ai
+      - euro-office-plugins-v1:/plugins/v1
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: "no"
+
+volumes:
+  euro-office-ai-plugin:
+  euro-office-plugins-v1:
+
+configs:
+  euro-office-ai:
+    # autostart: the AI plugin is a background plugin: the editors start it
+    # only when its GUID is listed here; without the entry every user has to
+    # switch it on.
+    # aiSettings: the key is filled in from .env when the container is created
+    # and is in no file of the repository; Euro Office hands the settings to
+    # the browser without it. The provider has to be named "Mistral": by the
+    # name the plugin takes its Mistral provider, which appends /v1 to the url
+    # and sends OCR to /v1/ocr. The model ids are only labels: mistral-services
+    # sets the models itself (LLM_EURO_OFFICE_MODEL, LLM_MISTRAL_OCR_MODEL,
+    # LLM_MISTRAL_IMAGE_MODEL).
+    # Two models, because each action takes the model it names:
+    # mistral-services with capabilities 385 (chat 1 + vision 128 + tools 256)
+    # and endpoints 1 (chat completions) for chat, summarization, translation,
+    # text analysis, vision and OCR; mistral-images with capabilities 2 (image)
+    # and endpoints 17 (images generations) for ImageGeneration, which the
+    # plugin sends to /v1/images/generations. Without a model for
+    # ImageGeneration the plugin opens its settings dialog for every image.
+    # With LLM_EURO_OFFICE_IMAGES=false mistral-services refuses these
+    # requests, and the plugin shows the message.
+    # aiSettings.proxy stays empty: with it the server would send the requests
+    # to that host and add its own token.
+    content: |
+      {
+        "services": {
+          "CoAuthoring": {
+            "plugins": {
+              "autostart": ["asc.{9DC93CDB-B576-4F0C-B55E-FCC9C48DD007}"]
+            }
+          }
+        },
+        "aiSettings": {
+          "version": 3,
+          "proxy": "",
+          "providers": {
+            "Mistral": {
+              "name": "Mistral",
+              "url": "http://mistral-services:8080/llm/mistral",
+              "key": "${LLM_EURO_OFFICE_KEY:-}",
+              "models": [
+                {
+                  "id": "mistral-services",
+                  "name": "mistral-services",
+                  "endpoints": [1],
+                  "options": { "max_input_tokens": 128000 }
+                },
+                {
+                  "id": "mistral-images",
+                  "name": "mistral-images",
+                  "endpoints": [17]
+                }
+              ]
+            }
+          },
+          "models": [
+            {
+              "id": "mistral-services",
+              "name": "mistral-services",
+              "provider": "Mistral",
+              "capabilities": 385
+            },
+            {
+              "id": "mistral-images",
+              "name": "mistral-images",
+              "provider": "Mistral",
+              "capabilities": 2
+            }
+          ],
+          "actions": {
+            "Chat": { "model": "mistral-services" },
+            "Summarization": { "model": "mistral-services" },
+            "Translation": { "model": "mistral-services" },
+            "TextAnalyze": { "model": "mistral-services" },
+            "Vision": { "model": "mistral-services" },
+            "OCR": { "model": "mistral-services" },
+            "ImageGeneration": { "model": "mistral-images" }
+          }
+        }
+      }

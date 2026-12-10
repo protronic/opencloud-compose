@@ -43,9 +43,8 @@ external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<na
   and house fonts can come from one space for all spaces: `TYPST_TEMPLATE_SPACE` at build
   time or `typst-editor: config: templateSpace: <space>` in `apps.yaml` (see
   `.env.example`). The AI assistant
-  of the editor talks to the gateway module `ai/llm-gateway.yml` (Mistral, Claude or a
-  local model, plus Mistral's document service for PDFs and scans and Mistral's web search,
-  see `.env.example`)
+  of the editor talks to the module `ai/mistral-services.yml` (Mistral's models, Mistral's
+  document service for PDFs and scans and Mistral's web search, see `.env.example`)
 - **`flowberry`** ([protronic/flowberry](https://github.com/protronic/flowberry), private) is a
   flowchart (PAP) editor for simple PLC sequences built on [Vue Flow](https://vueflow.dev)
   (`.flowberry`, JSON). It shows the generated Berry script live in a side panel (or a separate

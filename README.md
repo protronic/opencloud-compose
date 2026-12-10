@@ -521,6 +521,7 @@ This repository uses a modular approach with multiple compose files:
 - `external-proxy/` - Configuration for external reverse proxies
 - `radicale/` - Radicale configuration
 - `yjs/` - Yjs server configuration (collaborative editing)
+- `ai/` - AI assistant with Mistral for the typst-editor and Euro Office (see [ai/README.md](ai/README.md))
 - `config/` - Configuration files for OpenCloud, Keycloak, and LDAP
 
 ## Advanced Usage

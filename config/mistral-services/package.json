@@ -1,0 +1,6 @@
+{
+  "name": "mistral-services",
+  "private": true,
+  "type": "module",
+  "main": "server.test.mjs"
+}

@@ -1,0 +1,33 @@
+# Settings of SearXNG for ai/websearch.yml: the search of this server, asked by
+# mistral-services only (config/mistral-services/server.mjs), in the Docker
+# network. Everything not named here keeps the default of SearXNG
+# (https://docs.searxng.org/admin/settings/). The secret comes from
+# SEARXNG_SECRET in .env.
+use_default_settings: true
+
+general:
+  # no debug mode: SearXNG then logs warnings and errors only, no search terms
+  debug: false
+  # no statistics about the engines
+  enable_metrics: false
+
+search:
+  # only the answer mistral-services reads; a search in the web interface
+  # (html) is refused with 403
+  formats:
+    - json
+  # nothing is sent to a third party while typing
+  autocomplete: ""
+  favicon_resolver: ""
+
+server:
+  # The limiter and the features for public instances fend off bots on an
+  # instance open to the web; here the only caller is mistral-services.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  # the search terms travel in the body, not in the address
+  method: "POST"
+
+ui:
+  query_in_title: false

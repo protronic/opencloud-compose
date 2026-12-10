@@ -1,0 +1,127 @@
+---
+# Mistral services for the AI assistant of the typst-editor web extension.
+# The container mistral-services is the one door to Mistral's API (EU), in
+# Mistral's format; it holds the provider key on the server. It offers
+# requests to the model (/llm/mistral/v1/chat/completions), the document
+# service (/llm/mistral/v1/ocr: PDFs and scans become Markdown with tables,
+# plus their images) and requests the model may research on the web for
+# (/llm/mistral/v1/conversations). With the research it fetches images the
+# result names (/llm/mistral/v1/web_image: only public addresses, only PNG,
+# JPEG, GIF and WebP), which the editor puts into bilder/.
+# It also hands out the skills of config/skills (/llm/mistral/v1/skills: the
+# list, /llm/mistral/v1/skills/<name>: the text of one), instructions for
+# recurring tasks an application puts into its requests.
+# With ai/websearch.yml it also answers searches with the search of this
+# server (/llm/mistral/v1/search); without that module this search is off.
+# Browsers reach it under /llm/mistral/ on the OpenCloud domain, logged-in
+# users only: the OpenCloud proxy checks the user and replaces the user's token
+# by LLM_GATEWAY_KEY (config/opencloud/proxy.yaml). No provider key and no
+# LLM_GATEWAY_KEY ever reaches a browser, and the CSP needs no entry.
+# Euro Office calls the container directly in the Docker network with its own
+# key (LLM_EURO_OFFICE_KEY) and may use requests to the model and the document
+# service; without that key Euro Office is switched off. With ai/websearch.yml
+# the model may search the web for these requests: mistral-services hands it a
+# tool web_search, runs the searches itself and asks again, so Euro Office gets
+# one answer (LLM_EURO_OFFICE_WEB_SEARCH).
+# The skills reach Euro Office the same way: its requests carry the catalog of
+# the skills released for it (names and descriptions), and the model loads the
+# text of one with a tool load_skill (LLM_EURO_OFFICE_SKILLS).
+# Euro Office may also have images made ("Text to Image",
+# /llm/mistral/v1/images/generations): Mistral has no endpoint for images, so
+# mistral-services asks LLM_MISTRAL_IMAGE_MODEL with Mistral's tool
+# image_generation, downloads the image and deletes its file at Mistral
+# (LLM_EURO_OFFICE_IMAGES).
+# Errors reach the users of Euro Office: its answers carry them in the field
+# the AI plugin shows.
+# The requests of each application in a minute can be limited
+# (LLM_MISTRAL_RPM). The container counts requests, tokens, pages of the
+# document service and searches, without contents, and hands the counters out
+# in the Prometheus text format under http://mistral-services:8080/metrics:
+# in the Docker network only, there is no published port, and the path is
+# outside /llm/mistral/, so the OpenCloud proxy does not hand it out.
+# The container lets nothing else through, sets tools and reasoning effort
+# itself, lets a request pick a model only from LLM_MISTRAL_MODELS and has
+# nothing stored at Mistral, except the file of a generated image until it is
+# downloaded (config/mistral-services/server.mjs).
+services:
+  opencloud:
+    environment:
+      # filled into the Authorization header of the /llm/mistral/ route in proxy.yaml
+      LLM_GATEWAY_KEY: ${LLM_GATEWAY_KEY:-}
+    volumes:
+      # the /llm/mistral/ route is configured in the proxy
+      - ./config/opencloud/proxy.yaml:/etc/opencloud/proxy.yaml
+  mistral-services:
+    image: ${MISTRAL_SERVICES_DOCKER_IMAGE:-node}:${MISTRAL_SERVICES_DOCKER_TAG:-24.23.0-alpine}
+    networks:
+      opencloud-net:
+    # One file without dependencies; the image only brings Node.
+    command: ["node", "/etc/mistral-services/server.mjs"]
+    user: "1000:1000"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # the OpenCloud proxy fills it into the Authorization header of /llm/mistral/
+      GATEWAY_KEY: ${LLM_GATEWAY_KEY:-}
+      # key of Euro Office, which calls http://mistral-services:8080/llm/mistral/
+      # directly in the Docker network; empty: Euro Office is switched off
+      EURO_OFFICE_KEY: ${LLM_EURO_OFFICE_KEY:-}
+      # model of Euro Office, "id:effort"; set to empty: the default model of
+      # the editor
+      EURO_OFFICE_MODEL: ${LLM_EURO_OFFICE_MODEL-deepseek-v4-1-flash-1017:max}
+      # the model may search the web for requests of Euro Office, with the
+      # search of ai/websearch.yml; without that module there is none
+      EURO_OFFICE_WEB_SEARCH: ${LLM_EURO_OFFICE_WEB_SEARCH:-true}
+      # the requests of Euro Office carry the catalog of its skills
+      # (config/skills), and the model may load the text of one
+      EURO_OFFICE_SKILLS: ${LLM_EURO_OFFICE_SKILLS:-true}
+      # images for Euro Office with Mistral's tool image_generation (not on
+      # Mistral's EU endpoint); set to false: switched off
+      EURO_OFFICE_IMAGES: ${LLM_EURO_OFFICE_IMAGES:-true}
+      # limits for one request: rounds in which mistral-services runs tools,
+      # and searches among them; empty: 5 each
+      TOOL_ROUNDS: ${LLM_TOOL_ROUNDS:-}
+      TOOL_SEARCHES: ${LLM_TOOL_SEARCHES:-}
+      # limit for the requests of each application in a minute; empty: none
+      MISTRAL_RPM: ${LLM_MISTRAL_RPM:-}
+      MISTRAL_API_KEY: ${LLM_MISTRAL_API_KEY:-}
+      # address of Mistral's API, without /v1; empty: https://api.mistral.ai
+      MISTRAL_API_BASE: ${LLM_MISTRAL_API_BASE:-}
+      MISTRAL_MODEL: ${LLM_MISTRAL_MODEL:-mistral-large-latest}
+      MISTRAL_EFFORT: ${LLM_MISTRAL_EFFORT-high}
+      # models the editor offers for choice, "id:effort" each; the first is the
+      # default. Empty: only MISTRAL_MODEL
+      MISTRAL_MODELS: ${LLM_MISTRAL_MODELS:-}
+      # limit for the tokens of an answer; empty: none
+      MISTRAL_MAX_TOKENS: ${LLM_MISTRAL_MAX_TOKENS:-}
+      # document service (OCR); set to empty it is switched off
+      MISTRAL_OCR_MODEL: ${LLM_MISTRAL_OCR_MODEL-mistral-ocr-latest}
+      MISTRAL_WEB_SEARCH: ${LLM_MISTRAL_WEB_SEARCH:-true}
+      # the model that researches on the web; empty: mistral-large-latest
+      MISTRAL_SEARCH_MODEL: ${LLM_MISTRAL_SEARCH_MODEL:-}
+      # the model that has the images of Euro Office made
+      MISTRAL_IMAGE_MODEL: ${LLM_MISTRAL_IMAGE_MODEL:-mistral-large-latest}
+    # server.mjs is mounted and read once at start: after a git pull that
+    # changes it, `docker compose up -d` leaves the container as it is, so run
+    # `docker compose restart mistral-services`.
+    # The skills are read once at start as well: after a git pull that changes
+    # config/skills, run `docker compose restart mistral-services` too.
+    volumes:
+      - ./config/mistral-services/server.mjs:/etc/mistral-services/server.mjs:ro
+      - ./config/skills:/etc/mistral-services/skills:ro
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
