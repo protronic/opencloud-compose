@@ -1,0 +1,82 @@
+---
+# Matrix chat: Tuwunel homeserver and the Element Web client.
+# Users sign in through an OpenID Connect provider, by default the Keycloak of
+# idm/ldap-keycloak.yml. Combine with traefik/matrix.yml or external-proxy/matrix.yml.
+services:
+  opencloud:
+    environment:
+      # this is needed for setting the correct CSP header: the chat is embedded as an
+      # external site and its sign-in passes the homeserver inside that frame
+      MATRIX_CHAT_HOST: ${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
+      MATRIX_HOST: ${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
+
+  tuwunel:
+    image: ${TUWUNEL_DOCKER_IMAGE:-ghcr.io/matrix-construct/tuwunel}:${TUWUNEL_DOCKER_TAG:-v2.1.1}
+    networks:
+      opencloud-net:
+    environment:
+      # part of every user and room id, it cannot be changed after the first start
+      TUWUNEL_SERVER_NAME: ${MATRIX_SERVER_NAME:-${MATRIX_DOMAIN:-matrix.opencloud.test}}
+      TUWUNEL_DATABASE_PATH: /var/lib/tuwunel
+      TUWUNEL_ADDRESS: 0.0.0.0
+      TUWUNEL_PORT: 8008
+      TUWUNEL_ALLOW_FEDERATION: "${MATRIX_FEDERATION:-false}"
+      TUWUNEL_WELL_KNOWN: |
+        {
+          client=https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-},
+          server=${MATRIX_DOMAIN:-matrix.opencloud.test}:${TRAEFIK_PORT_HTTPS:-443}
+        }
+      # accounts are created at the first sign-in through the identity provider,
+      # registration with a password stays disabled (the default)
+      TUWUNEL_IDENTITY_PROVIDER__0__BRAND: keycloak
+      TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_ID: ${MATRIX_OIDC_CLIENT_ID:-tuwunel}
+      TUWUNEL_IDENTITY_PROVIDER__0__CLIENT_SECRET: ${MATRIX_OIDC_CLIENT_SECRET:-changeme}
+      TUWUNEL_IDENTITY_PROVIDER__0__ISSUER_URL: ${MATRIX_OIDC_ISSUER_URL:-https://${KEYCLOAK_DOMAIN:-keycloak.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}/realms/openCloud}
+      TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL: https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}/_tuwunel/sso/callback/${MATRIX_OIDC_CLIENT_ID:-tuwunel}
+      # the provider is our own: a user keeps the Matrix account named like the provider username
+      TUWUNEL_IDENTITY_PROVIDER__0__TRUSTED: "true"
+      # sign-ins from our own web client skip the approval page
+      TUWUNEL_AUTHENTICATION__OIDC__APPROVED_REDIRECT_HOSTS: '["${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}"]'
+    volumes:
+      - ${TUWUNEL_DATA_DIR:-tuwunel-data}:/var/lib/tuwunel
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
+    # the first start after an update can migrate the database, which must not be interrupted
+    stop_grace_period: 5m
+
+  element-web:
+    image: ${ELEMENT_WEB_DOCKER_IMAGE:-vectorim/element-web}:${ELEMENT_WEB_DOCKER_TAG:-v1.12.37}
+    networks:
+      opencloud-net:
+    configs:
+      - source: element-web-config
+        target: /app/config.json
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
+
+configs:
+  element-web-config:
+    content: |
+      {
+        "default_server_config": {
+          "m.homeserver": {
+            "base_url": "https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}",
+            "server_name": "${MATRIX_SERVER_NAME:-${MATRIX_DOMAIN:-matrix.opencloud.test}}"
+          }
+        },
+        "brand": "${MATRIX_CHAT_BRAND:-Chat}",
+        "disable_custom_urls": true,
+        "disable_guests": true,
+        "sso_redirect_options": {
+          "immediate": true
+        }
+      }
+
+volumes:
+  tuwunel-data:

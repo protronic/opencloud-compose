@@ -1,0 +1,14 @@
+maps:
+  config:
+    folderViewEnabled: false
+external-sites:
+  config:
+    sites:
+      # For settings see: https://github.com/opencloud-eu/web-extensions/tree/main/packages/web-app-external-sites
+      # The URL is https://{MATRIX_CHAT_DOMAIN}:{TRAEFIK_PORT_HTTPS} of .env.demo-server.example
+      - name: Chat
+        url: "https://chat.test.oc:9200"
+        target: embedded
+        color: "#0DBD8B"
+        icon: chat-3
+        priority: 50

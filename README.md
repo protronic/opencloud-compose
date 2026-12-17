@@ -264,6 +264,45 @@ This setup includes:
 - Radicale as a CalDAV (calendars, to-do lists) and CardDAV (contacts) server
 - Users access to a Personal Calendar and Addressbook
 
+### With Matrix Chat
+
+[Tuwunel](https://github.com/matrix-construct/tuwunel) is a Matrix homeserver, [Element Web](https://github.com/element-hq/element-web) is the chat client in the browser. Users sign in with their OpenCloud account through Keycloak, the chat opens inside OpenCloud as an external site.
+
+```bash
+COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycloak.yml:traefik/ldap-keycloak.yml:matrix/tuwunel.yml:matrix/keycloak-client.yml:traefik/matrix.yml
+```
+
+| File | Purpose |
+| ---- | ------- |
+| `matrix/tuwunel.yml` | Tuwunel and Element Web |
+| `matrix/keycloak-client.yml` | Creates the client `tuwunel` in the `openCloud` realm of `idm/ldap-keycloak.yml` when it is missing |
+| `traefik/matrix.yml` | Routes `MATRIX_DOMAIN` and `MATRIX_CHAT_DOMAIN` through Traefik |
+| `external-proxy/matrix.yml` | Publishes Tuwunel on `127.0.0.1:8008` and Element Web on `127.0.0.1:8009` for an external proxy |
+| `matrix/local-ca.yml` | Local testing: Tuwunel trusts the private CA in the certs directory |
+| `matrix/demo-external-site.yml` | Demo server: adds the chat to the OpenCloud app menu |
+
+Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.env`. Both domains need DNS entries and certificates like the OpenCloud domain. Inline `configs` need Docker Compose v2.23.1 or later.
+
+- **Server name:** `MATRIX_SERVER_NAME` (default: `MATRIX_DOMAIN`) is part of every user and room id. It cannot be changed after the first start.
+- **Accounts:** an account is created at the first sign-in through Keycloak and is named like the Keycloak user. The first account becomes the server admin. Registration with a password is disabled.
+- **Another identity provider:** leave out `matrix/keycloak-client.yml`, create a confidential client with the redirect URI `https://<MATRIX_DOMAIN>/_tuwunel/sso/callback/<client id>` there and set `MATRIX_OIDC_ISSUER_URL`, `MATRIX_OIDC_CLIENT_ID` and `MATRIX_OIDC_CLIENT_SECRET`.
+- **External proxy:** forward `MATRIX_DOMAIN` to port 8008 and `MATRIX_CHAT_DOMAIN` to port 8009.
+- **Federation:** disabled by default, enable it with `MATRIX_FEDERATION=true`.
+
+To show the chat in the OpenCloud app menu, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`:
+
+```yaml
+external-sites:
+  config:
+    sites:
+      - name: Chat
+        url: "https://chat.example.org"
+        target: embedded
+        icon: chat-3
+```
+
+For a local test with `.env.demo-server.example`, use the Matrix `COMPOSE_FILE` line of that file. Tuwunel verifies the certificate of Keycloak, so the certificates in `certs/` have to be signed by a CA that is stored there as `rootCA.pem` (`MATRIX_CA_FILE`).
+
 ### With Monitoring
 
 Enable monitoring capabilities with metrics endpoints using either method:
@@ -521,6 +560,7 @@ This repository uses a modular approach with multiple compose files:
 - `external-proxy/` - Configuration for external reverse proxies
 - `radicale/` - Radicale configuration
 - `yjs/` - Yjs server configuration (collaborative editing)
+- `matrix/` - Matrix chat (Tuwunel homeserver and Element Web)
 - `ai/` - AI assistant with Mistral for the typst-editor and Euro Office (see [ai/README.md](ai/README.md))
 - `config/` - Configuration files for OpenCloud, Keycloak, and LDAP
 

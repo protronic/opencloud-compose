@@ -1,0 +1,26 @@
+---
+services:
+  traefik:
+    networks:
+      opencloud-net:
+        aliases:
+          - ${MATRIX_DOMAIN:-matrix.opencloud.test}
+          - ${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}
+  tuwunel:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.tuwunel.entrypoints=https"
+      - "traefik.http.routers.tuwunel.rule=Host(`${MATRIX_DOMAIN:-matrix.opencloud.test}`)"
+      - "traefik.http.routers.tuwunel.${TRAEFIK_SERVICES_TLS_CONFIG}"
+      - "traefik.http.routers.tuwunel.service=tuwunel"
+      - "traefik.http.routers.tuwunel.middlewares=hsts-header"
+      - "traefik.http.services.tuwunel.loadbalancer.server.port=8008"
+  element-web:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.element-web.entrypoints=https"
+      - "traefik.http.routers.element-web.rule=Host(`${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}`)"
+      - "traefik.http.routers.element-web.${TRAEFIK_SERVICES_TLS_CONFIG}"
+      - "traefik.http.routers.element-web.service=element-web"
+      - "traefik.http.routers.element-web.middlewares=hsts-header"
+      - "traefik.http.services.element-web.loadbalancer.server.port=80"

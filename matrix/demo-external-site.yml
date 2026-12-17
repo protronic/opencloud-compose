@@ -1,0 +1,8 @@
+---
+# Demo only: shows the chat in the OpenCloud app menu by replacing apps.yaml with
+# config/opencloud/apps.matrix-demo.yaml, which carries the demo server URL.
+# On other installations add the "external-sites" entry of that file to your own apps.yaml.
+services:
+  opencloud:
+    volumes:
+      - ./config/opencloud/apps.matrix-demo.yaml:/etc/opencloud/apps.yaml
