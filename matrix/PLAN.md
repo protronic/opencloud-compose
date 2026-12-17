@@ -1,8 +1,8 @@
 # Matrix chat in OpenCloud: plan
 
 Status and plan for the chat integration that starts with the modules in this directory.
-The modules are adjusted to the decisions below (step 0, the repeated demo test is still open);
-nothing beyond them is implemented yet. This file is updated as the work proceeds.
+The modules are adjusted to the decisions below (step 0, tested); nothing beyond them is
+implemented yet. This file is updated as the work proceeds.
 
 ## Goal
 
@@ -25,7 +25,7 @@ files and uses the OpenCloud dialogs.
 - **The members of a space room follow the members of the OpenCloud space.** OpenCloud leads,
   the sync runs only towards Matrix.
 
-## Result of the demo test (2026-12-17)
+## Result of the first demo test (2026-12-17)
 
 Run locally with `.env.demo-server.example`, its Matrix `COMPOSE_FILE` line, a private CA and
 OpenCloud 9.3.0.
@@ -38,7 +38,7 @@ OpenCloud 9.3.0.
 | Tuwunel variables | Take effect: Keycloak as SSO provider, `.well-known`, `APPROVED_REDIRECT_HOSTS` |
 | `APPROVED_REDIRECT_HOSTS` without port | Fine, Tuwunel compares the host name only |
 | Sign-in | Keycloak signs the OpenCloud user in without a login page |
-| Chat in an iframe | Blocked with the modules as they are, see below |
+| Chat in an iframe | Blocked with the modules as they were, see below |
 
 **The iframe finding:** with `TUWUNEL_WELL_KNOWN` set, Tuwunel runs its built-in OIDC server and
 Element Web uses the next-generation login (MSC2965). Its last page, `/_tuwunel/oidc/_complete`,
@@ -48,7 +48,7 @@ frame, but then Element X cannot sign in. Hence the decisions above.
 
 ## Steps
 
-### Step 0: adjust the modules
+### Step 0: adjust the modules (done)
 
 - [x] The "Chat" menu entry opens Element in a new tab (`target: external` in
       `config/opencloud/apps.matrix-demo.yaml`).
@@ -56,7 +56,17 @@ frame, but then Element X cannot sign in. Hence the decisions above.
       homeserver, add `connect-src` for the homeserver (needed by the extension from step 1).
 - [x] Disable encryption on the server: `TUWUNEL_ENCRYPTION__ALLOW=false` in `matrix/tuwunel.yml`.
 - [x] Adjust the README section "With Matrix Chat" and `.env.example`.
-- [ ] `docker compose config -q` for the affected combinations, then repeat the demo test.
+- [x] `docker compose config -q` for the affected combinations, then repeat the demo test.
+
+Result of the repeated demo test (2026-12-17), with the OIDC server of Tuwunel enabled:
+
+| Item | Result |
+|---|---|
+| "Chat" menu entry | Opens Element in a new tab, OpenCloud stays open, no frame, no CSP message |
+| Sign-in | Neither a login page nor an approval page: Element, Tuwunel, Keycloak, `/_tuwunel/oidc/_complete`, Element |
+| CSP header of OpenCloud | `connect-src` lists the homeserver, `frame-src` lists neither chat nor homeserver |
+| Encryption on the server | A room requested with `m.room.encryption` is created without it. Enabling it later and sending an encrypted message are refused (403 `M_FORBIDDEN`), unencrypted messages arrive |
+| Encryption in Element Web | A direct message and a room from the dialog end up unencrypted. Element still shows its switch (on by default, without effect) and a notice that the room is not encrypted |
 
 ### Step 1: web extension `web-app-matrix-chat`
 
@@ -110,4 +120,8 @@ image added by the schema in `AGENTS.md`).
 - Can accepting the invitation be avoided in Tuwunel (admin command `force-join-room`)? That
   matters for users who only use Element.
 - What happens to the room when a space is disabled or deleted?
+- Element Web still offers encryption although the server refuses it. It reads a policy
+  (`io.element.e2ee` with `force_disable`) from `/.well-known/matrix/client` of the server
+  name. Tuwunel cannot add that field, so the proxy would have to serve the file. Not tested:
+  the demo has no listener on port 443, where Element looks for it.
 - Host names, certificates and the client secret for production.

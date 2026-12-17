@@ -288,7 +288,7 @@ Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.e
 - **Another identity provider:** leave out `matrix/keycloak-client.yml`, create a confidential client with the redirect URI `https://<MATRIX_DOMAIN>/_tuwunel/sso/callback/<client id>` there and set `MATRIX_OIDC_ISSUER_URL`, `MATRIX_OIDC_CLIENT_ID` and `MATRIX_OIDC_CLIENT_SECRET`.
 - **External proxy:** forward `MATRIX_DOMAIN` to port 8008 and `MATRIX_CHAT_DOMAIN` to port 8009.
 - **Federation:** disabled by default, enable it with `MATRIX_FEDERATION=true`.
-- **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected.
+- **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected. Element Web still shows its switch for encryption and a notice in unencrypted rooms; the switch has no effect.
 - **Other clients:** Tuwunel runs its built-in OIDC server, so Element X and other clients with the next-generation Matrix login can sign in.
 
 To show the chat in the OpenCloud app menu, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`. The entry opens Element Web in a new tab. Embedding (`target: embedded`) does not work: the last page of the sign-in refuses to be shown in a frame.
