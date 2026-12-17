@@ -1,13 +1,13 @@
 ---
 # Matrix chat: Tuwunel homeserver and the Element Web client.
 # Users sign in through an OpenID Connect provider, by default the Keycloak of
-# idm/ldap-keycloak.yml. Combine with traefik/matrix.yml or external-proxy/matrix.yml.
+# idm/ldap-keycloak.yml. Element Web runs in a browser tab of its own, it is not embedded
+# in OpenCloud. Combine with traefik/matrix.yml or external-proxy/matrix.yml.
 services:
   opencloud:
     environment:
-      # this is needed for setting the correct CSP header: the chat is embedded as an
-      # external site and its sign-in passes the homeserver inside that frame
-      MATRIX_CHAT_HOST: ${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
+      # this is needed for setting the correct CSP header: the chat web extension
+      # connects to the homeserver
       MATRIX_HOST: ${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
 
   tuwunel:
@@ -21,6 +21,9 @@ services:
       TUWUNEL_ADDRESS: 0.0.0.0
       TUWUNEL_PORT: 8008
       TUWUNEL_ALLOW_FEDERATION: "${MATRIX_FEDERATION:-false}"
+      # rooms are not encrypted: encryption cannot be enabled in a room, and
+      # encrypted messages are rejected
+      TUWUNEL_ENCRYPTION__ALLOW: "false"
       TUWUNEL_WELL_KNOWN: |
         {
           client=https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-},

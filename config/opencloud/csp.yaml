@@ -14,6 +14,8 @@ directives:
     - 'https://mft.protronic-gmbh.de/'
     - 'wss://mft.protronic-gmbh.de/'
     - 'https://couch.protronic-gmbh.de/'
+    # Matrix homeserver (matrix/tuwunel.yml), used by the chat web extension
+    - 'https://${MATRIX_HOST|matrix.opencloud.test}/'
   default-src:
     - '''none'''
   font-src:
@@ -30,9 +32,6 @@ directives:
     # This is needed for the external-sites web extension when embedding sites
     - 'https://docs.opencloud.eu'
     - 'https://${IDP_DOMAIN|keycloak.opencloud.test}${TRAEFIK_PORT_HTTPS}/'
-    # Matrix chat (matrix/tuwunel.yml) embedded through the external-sites web extension
-    - 'https://${MATRIX_CHAT_HOST|chat.opencloud.test}/'
-    - 'https://${MATRIX_HOST|matrix.opencloud.test}/'
   img-src:
     - '''self'''
     - 'data:'

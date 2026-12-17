@@ -1,7 +1,8 @@
 # Matrix chat in OpenCloud: plan
 
 Status and plan for the chat integration that starts with the modules in this directory.
-Nothing beyond the modules themselves is implemented yet; this file is updated as the work proceeds.
+The modules are adjusted to the decisions below (step 0, the repeated demo test is still open);
+nothing beyond them is implemented yet. This file is updated as the work proceeds.
 
 ## Goal
 
@@ -49,12 +50,12 @@ frame, but then Element X cannot sign in. Hence the decisions above.
 
 ### Step 0: adjust the modules
 
-- [ ] The "Chat" menu entry opens Element in a new tab (`target: external` in
+- [x] The "Chat" menu entry opens Element in a new tab (`target: external` in
       `config/opencloud/apps.matrix-demo.yaml`).
-- [ ] `config/opencloud/csp.yaml`: remove the `frame-src` entries for the chat and the
+- [x] `config/opencloud/csp.yaml`: remove the `frame-src` entries for the chat and the
       homeserver, add `connect-src` for the homeserver (needed by the extension from step 1).
-- [ ] Disable encryption on the server: `TUWUNEL_ENCRYPTION__ALLOW=false` in `matrix/tuwunel.yml`.
-- [ ] Adjust the README section "With Matrix Chat" and `.env.example`.
+- [x] Disable encryption on the server: `TUWUNEL_ENCRYPTION__ALLOW=false` in `matrix/tuwunel.yml`.
+- [x] Adjust the README section "With Matrix Chat" and `.env.example`.
 - [ ] `docker compose config -q` for the affected combinations, then repeat the demo test.
 
 ### Step 1: web extension `web-app-matrix-chat`

@@ -266,7 +266,7 @@ This setup includes:
 
 ### With Matrix Chat
 
-[Tuwunel](https://github.com/matrix-construct/tuwunel) is a Matrix homeserver, [Element Web](https://github.com/element-hq/element-web) is the chat client in the browser. Users sign in with their OpenCloud account through Keycloak, the chat opens inside OpenCloud as an external site.
+[Tuwunel](https://github.com/matrix-construct/tuwunel) is a Matrix homeserver, [Element Web](https://github.com/element-hq/element-web) is the chat client in the browser. Users sign in with their OpenCloud account through Keycloak. Element Web opens in a browser tab of its own, it is not embedded in OpenCloud.
 
 ```bash
 COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycloak.yml:traefik/ldap-keycloak.yml:matrix/tuwunel.yml:matrix/keycloak-client.yml:traefik/matrix.yml
@@ -288,8 +288,10 @@ Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.e
 - **Another identity provider:** leave out `matrix/keycloak-client.yml`, create a confidential client with the redirect URI `https://<MATRIX_DOMAIN>/_tuwunel/sso/callback/<client id>` there and set `MATRIX_OIDC_ISSUER_URL`, `MATRIX_OIDC_CLIENT_ID` and `MATRIX_OIDC_CLIENT_SECRET`.
 - **External proxy:** forward `MATRIX_DOMAIN` to port 8008 and `MATRIX_CHAT_DOMAIN` to port 8009.
 - **Federation:** disabled by default, enable it with `MATRIX_FEDERATION=true`.
+- **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected.
+- **Other clients:** Tuwunel runs its built-in OIDC server, so Element X and other clients with the next-generation Matrix login can sign in.
 
-To show the chat in the OpenCloud app menu, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`:
+To show the chat in the OpenCloud app menu, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`. The entry opens Element Web in a new tab. Embedding (`target: embedded`) does not work: the last page of the sign-in refuses to be shown in a frame.
 
 ```yaml
 external-sites:
@@ -297,7 +299,7 @@ external-sites:
     sites:
       - name: Chat
         url: "https://chat.example.org"
-        target: embedded
+        target: external
         icon: chat-3
 ```
 

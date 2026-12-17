@@ -8,7 +8,7 @@ external-sites:
       # The URL is https://{MATRIX_CHAT_DOMAIN}:{TRAEFIK_PORT_HTTPS} of .env.demo-server.example
       - name: Chat
         url: "https://chat.test.oc:9200"
-        target: embedded
+        target: external
         color: "#0DBD8B"
         icon: chat-3
         priority: 50
