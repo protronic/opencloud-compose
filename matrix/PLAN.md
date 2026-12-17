@@ -1,0 +1,112 @@
+# Matrix chat in OpenCloud: plan
+
+Status and plan for the chat integration that starts with the modules in this directory.
+Nothing beyond the modules themselves is implemented yet; this file is updated as the work proceeds.
+
+## Goal
+
+A Matrix chat for the users of an OpenCloud installation. They sign in with their OpenCloud
+account (Keycloak, realm `openCloud`), and the chat is part of OpenCloud: it knows spaces and
+files and uses the OpenCloud dialogs.
+
+## Decisions
+
+- **Homeserver:** Tuwunel. Users sign in through OpenID Connect with an own Keycloak client
+  (`tuwunel`). The Matrix account is `@<username>:<server name>`.
+- **No iframe embedding.** Inside an iframe the chat knows neither files nor spaces and cannot
+  use the OpenCloud dialogs. The integration is an own web extension.
+- **The built-in OIDC server of Tuwunel stays enabled** (`TUWUNEL_WELL_KNOWN` set). The extension
+  signs in through a popup, and Element X and the other clients that need the next-generation
+  login keep working.
+- **Element Web stays the full client**, opened in a tab of its own. The extension does not
+  rebuild Element.
+- **Rooms are not encrypted.**
+- **The members of a space room follow the members of the OpenCloud space.** OpenCloud leads,
+  the sync runs only towards Matrix.
+
+## Result of the demo test (2026-12-17)
+
+Run locally with `.env.demo-server.example`, its Matrix `COMPOSE_FILE` line, a private CA and
+OpenCloud 9.3.0.
+
+| Item | Result |
+|---|---|
+| Image tags | Tuwunel v2.1.1, Element Web v1.12.37 and Keycloak 26.8.2 exist |
+| Containers | All nine services run |
+| Init job `keycloak-matrix-client` | Waits for the realm, creates the client `tuwunel`, exits with 0 |
+| Tuwunel variables | Take effect: Keycloak as SSO provider, `.well-known`, `APPROVED_REDIRECT_HOSTS` |
+| `APPROVED_REDIRECT_HOSTS` without port | Fine, Tuwunel compares the host name only |
+| Sign-in | Keycloak signs the OpenCloud user in without a login page |
+| Chat in an iframe | Blocked with the modules as they are, see below |
+
+**The iframe finding:** with `TUWUNEL_WELL_KNOWN` set, Tuwunel runs its built-in OIDC server and
+Element Web uses the next-generation login (MSC2965). Its last page, `/_tuwunel/oidc/_complete`,
+always sends `frame-ancestors 'none'`, so a browser does not show it in a frame. Without the OIDC
+server Element falls back to the legacy SSO flow, which ends in a plain redirect and works in a
+frame, but then Element X cannot sign in. Hence the decisions above.
+
+## Steps
+
+### Step 0: adjust the modules
+
+- [ ] The "Chat" menu entry opens Element in a new tab (`target: external` in
+      `config/opencloud/apps.matrix-demo.yaml`).
+- [ ] `config/opencloud/csp.yaml`: remove the `frame-src` entries for the chat and the
+      homeserver, add `connect-src` for the homeserver (needed by the extension from step 1).
+- [ ] Disable encryption on the server: `TUWUNEL_ENCRYPTION__ALLOW=false` in `matrix/tuwunel.yml`.
+- [ ] Adjust the README section "With Matrix Chat" and `.env.example`.
+- [ ] `docker compose config -q` for the affected combinations, then repeat the demo test.
+
+### Step 1: web extension `web-app-matrix-chat`
+
+An own repository, added here as a submodule in `web-app-submodules/`, built by
+`build-web-extensions.sh` and listed in `OC_WEB_APPS`. Built like the other extensions (Vue,
+extension-sdk), with matrix-js-sdk.
+
+- **Sign-in:** a popup to the OIDC server of Tuwunel (authorization code with PKCE). The
+  Keycloak session of OpenCloud already exists, so it closes without any input.
+- **"Chat" menu entry:** room list, timeline, composer and an unread counter. A link
+  "Open in Element" covers threads, calls and settings.
+- **Configuration** in `apps.yaml`: the URLs of the homeserver and of Element Web.
+
+### Step 2: space rooms and member sync
+
+A small service `matrix-space-sync` as a compose module of its own (`matrix/space-sync.yml`,
+image added by the schema in `AGENTS.md`).
+
+- **OpenCloud side:** reads all project spaces and their members through the Graph API with a
+  service account.
+- **Matrix side:** an application service with a bot account. It creates one room per project
+  space (alias from the space id, name of the space), invites new members and removes those who
+  left. "Can manage" becomes moderator.
+- **Trigger:** periodically, and the extension triggers a sync when someone opens the chat of a
+  space.
+- **Accounts appear at the first sign-in to the chat.** A member without an account is invited
+  by the next run after that sign-in. The extension accepts invitations of the bot
+  automatically.
+- **Extension:** a "Chat" panel in the sidebar of a space, a folder and a file, with the
+  timeline and the composer of the space room.
+
+### Step 3: files
+
+- File action "Share in chat": creates an OpenCloud link and sends it to the room. The file and
+  its permissions stay in OpenCloud.
+- Attachments in the composer through the OpenCloud file picker instead of an upload to the chat.
+- OpenCloud links in the timeline show as a file card and open the file in OpenCloud.
+
+### Step 4: finish
+
+- Notifications for new messages.
+- German and English texts.
+- Documentation in the README and in `.env.example`.
+
+## Open questions
+
+- May members with "Can view" write in the room or only read?
+- Do only project spaces get a room, or shares too?
+- Which permission does the service account need to read all spaces and their members through
+  the Graph API?
+- Can accepting the invitation be avoided in Tuwunel (admin command `force-join-room`)? That
+  matters for users who only use Element.
+- What happens to the room when a space is disabled or deleted?
+- Host names, certificates and the client secret for production.
