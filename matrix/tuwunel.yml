@@ -25,6 +25,9 @@ services:
       # rooms are not encrypted: encryption cannot be enabled in a room, and
       # encrypted messages are rejected
       TUWUNEL_ENCRYPTION__ALLOW: "false"
+      # the user search of the clients finds every account of this server by name, not only
+      # users who share a room with the searcher. An account exists after its first sign-in
+      TUWUNEL_DIRECTORY__USERS__SHOW_ALL_LOCAL: "true"
       TUWUNEL_WELL_KNOWN: |
         {
           client=https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-},

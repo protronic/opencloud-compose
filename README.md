@@ -289,6 +289,7 @@ Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.e
 - **External proxy:** forward `MATRIX_DOMAIN` to port 8008 and `MATRIX_CHAT_DOMAIN` to port 8009.
 - **Federation:** disabled by default, enable it with `MATRIX_FEDERATION=true`.
 - **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected. Element Web still shows its switch for encryption and a notice in unencrypted rooms; the switch has no effect.
+- **Finding users:** the user search of Element finds every account of the homeserver by name. An account exists after the first sign-in to the chat; before that a user can only be invited by the full address (`@<username>:<server name>`).
 - **Other clients:** Tuwunel runs its built-in OIDC server, so Element X and other clients with the next-generation Matrix login can sign in.
 
 The chat inside OpenCloud is the web extension `matrix-chat` ([protronic/web-app-matrix-chat](https://github.com/protronic/web-app-matrix-chat), see [web-app-submodules/README.md](web-app-submodules/README.md)): a "Chat" menu entry with room list, timeline and composer. Users sign in through a popup that closes by itself when the Keycloak session of OpenCloud exists. Add `matrix-chat` to `OC_WEB_APPS`, build it and set the URLs under which the browser reaches the homeserver and Element Web (with the port when it is not 443) in `config/opencloud/apps.yaml`:
