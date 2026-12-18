@@ -1,0 +1,10 @@
+---
+services:
+  tuwunel:
+    ports:
+      # expose the Matrix homeserver on localhost
+      - "127.0.0.1:8008:8008"
+  element-web:
+    ports:
+      # expose the Element Web client on localhost
+      - "127.0.0.1:8009:80"
