@@ -100,11 +100,13 @@ Starting a conversation with another OpenCloud user from the chat inside OpenClo
 - [x] Element: the user search of Tuwunel lists every account of the server
       (`TUWUNEL_DIRECTORY__USERS__SHOW_ALL_LOCAL=true` in `matrix/tuwunel.yml`). Without it a
       search finds only users who share a room with the searcher.
-- [ ] Extension: "New conversation" with a search by name through the user search of
+- [x] Extension: "New conversation" with a search by name through the user search of
       OpenCloud, the one of the sharing dialog. It also finds users without a Matrix account.
-- [ ] Extension: the Matrix address is `@<user name>:<server name>`. An existing direct room
-      with that user is opened, otherwise a direct room is created with an invitation.
-- [ ] Extension: only hits of the OpenCloud search are invited, never free text.
+- [x] Extension: the Matrix address is `@<user name in lower case>:<server name>`. An existing
+      direct room with that user is opened, otherwise a direct room is created with an
+      invitation. A user name that is no valid local part gets a notice instead.
+- [x] Extension: only hits of the OpenCloud search are invited, never free text.
+- [ ] Acceptance on the demo stack by a person, together with step 1.
 
 Checked on the demo stack (2026-12-18):
 
@@ -114,7 +116,9 @@ Checked on the demo stack (2026-12-18):
 | User search of Tuwunel, `show_all_local` | Finds every existing account by user name and display name. An account exists after the first sign-in to the chat |
 | User search of OpenCloud (`GET /graph/v1.0/users?$search="..."`) | A normal user gets display name and user name of every match, from three characters on, also for users without a Matrix account |
 | Invitation for an account that does not exist yet | Accepted by Tuwunel. The user saw it after the first sign-in to the chat |
-| Invitation for a name that does not exist at all | Accepted by Tuwunel too, hence the last item of the list above |
+| Invitation for a name that does not exist at all | Accepted by Tuwunel too, hence the item about search hits above |
+| "New conversation" of the extension | The search shows the hits of the OpenCloud search without the own user, from the minimum length of the capabilities on. A hit opens the direct room, a second time the same one |
+| User name `Ada.Lovelace` without an account | Invited as `@ada.lovelace:<server name>`, the conversation says that the user has not opened the chat yet. At the first sign-in Tuwunel created exactly that account, and the invitation was there as a direct message |
 
 ### Step 2: space rooms and member sync
 
@@ -160,6 +164,7 @@ image added by the schema in `AGENTS.md`).
   (`io.element.e2ee` with `force_disable`) from `/.well-known/matrix/client` of the server
   name. Tuwunel cannot add that field, so the proxy would have to serve the file. Not tested:
   the demo has no listener on port 443, where Element looks for it.
-- Is the local part of the Matrix account always the OpenCloud user name? Seen with the simple
-  demo names only, not with upper case or special characters.
+- Is the local part of the Matrix account always the OpenCloud user name in lower case? Seen
+  with the demo names and with upper case and a dot. Not checked: names with characters that
+  are no valid local part (umlauts, spaces), where Tuwunel falls back to another name.
 - Host names, certificates and the client secret for production.
