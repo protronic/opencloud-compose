@@ -175,6 +175,12 @@ takes an application service from environment variables (`TUWUNEL_APPSERVICE__<I
 - Is it enough that a removed member leaves the room only when a moderator opens the tab? A
   service with a bot account would remove at once, see step 2.
 - Users who only use Element accept the invitation to a space room by hand.
+- A second sign-in to Element Web, in another browser profile, ends on "Confirm your digital
+  identity" and does not reach the rooms. The first sign-in creates cross-signing keys, and
+  every later device has to be verified against them although no room is encrypted. Seen on
+  the demo stack (2026-12-18) with two accounts, also through "Open in Element" of the
+  extension; the first Element device of an account opens the room. Whether the policy of the
+  next item prevents it is not tested.
 - Element Web still offers encryption although the server refuses it. It reads a policy
   (`io.element.e2ee` with `force_disable`) from `/.well-known/matrix/client` of the server
   name. Tuwunel cannot add that field, so the proxy would have to serve the file. Not tested:
