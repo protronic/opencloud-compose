@@ -1,8 +1,8 @@
 # Matrix chat in OpenCloud: plan
 
 Status and plan for the chat integration that starts with the modules in this directory.
-The modules are adjusted to the decisions below (step 0, tested); nothing beyond them is
-implemented yet. This file is updated as the work proceeds.
+The modules are adjusted to the decisions below (step 0, tested), and the web extension of
+step 1 is built in here; its acceptance on the demo stack is open. This file is updated as the work proceeds.
 
 ## Goal
 
@@ -79,6 +79,15 @@ extension-sdk), with matrix-js-sdk.
 - **"Chat" menu entry:** room list, timeline, composer and an unread counter. A link
   "Open in Element" covers threads, calls and settings.
 - **Configuration** in `apps.yaml`: the URLs of the homeserver and of Element Web.
+
+Built in here, to be accepted on the demo stack (protronic/web-app-matrix-chat#8):
+
+- [x] Submodule `web-app-submodules/web-app-matrix-chat`, entry `matrix-chat` in
+      `build-web-extensions.sh` and in `OC_WEB_APPS` of `.env.demo-server.example`.
+- [x] `matrix-chat` configuration in `config/opencloud/apps.matrix-demo.yaml`. The
+      `external-sites` entry for Element Web is named "Element" now.
+- [x] `OC_DOMAIN` in `TUWUNEL_AUTHENTICATION__OIDC__APPROVED_REDIRECT_HOSTS`.
+- [ ] Acceptance on the demo stack, see the README of the extension.
 
 ### Step 2: space rooms and member sync
 

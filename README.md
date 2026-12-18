@@ -279,7 +279,7 @@ COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycl
 | `traefik/matrix.yml` | Routes `MATRIX_DOMAIN` and `MATRIX_CHAT_DOMAIN` through Traefik |
 | `external-proxy/matrix.yml` | Publishes Tuwunel on `127.0.0.1:8008` and Element Web on `127.0.0.1:8009` for an external proxy |
 | `matrix/local-ca.yml` | Local testing: Tuwunel trusts the private CA in the certs directory |
-| `matrix/demo-external-site.yml` | Demo server: adds the chat to the OpenCloud app menu |
+| `matrix/demo-external-site.yml` | Demo server: configures the chat web extension and adds Element Web to the OpenCloud app menu |
 
 Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.env`. Both domains need DNS entries and certificates like the OpenCloud domain. Inline `configs` need Docker Compose v2.23.1 or later.
 
@@ -291,13 +291,26 @@ Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.e
 - **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected. Element Web still shows its switch for encryption and a notice in unencrypted rooms; the switch has no effect.
 - **Other clients:** Tuwunel runs its built-in OIDC server, so Element X and other clients with the next-generation Matrix login can sign in.
 
-To show the chat in the OpenCloud app menu, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`. The entry opens Element Web in a new tab. Embedding (`target: embedded`) does not work: the last page of the sign-in refuses to be shown in a frame.
+The chat inside OpenCloud is the web extension `matrix-chat` ([protronic/web-app-matrix-chat](https://github.com/protronic/web-app-matrix-chat), see [web-app-submodules/README.md](web-app-submodules/README.md)): a "Chat" menu entry with room list, timeline and composer. Users sign in through a popup that closes by itself when the Keycloak session of OpenCloud exists. Add `matrix-chat` to `OC_WEB_APPS`, build it and set the URLs under which the browser reaches the homeserver and Element Web (with the port when it is not 443) in `config/opencloud/apps.yaml`:
+
+```yaml
+matrix-chat:
+  config:
+    # required: URL of the Matrix homeserver (MATRIX_DOMAIN)
+    homeserverUrl: "https://matrix.example.org"
+    # optional: URL of Element Web (MATRIX_CHAT_DOMAIN) for the "Open in Element" links
+    elementWebUrl: "https://chat.example.org"
+```
+
+`matrix/tuwunel.yml` covers the rest: the homeserver is listed under `connect-src` of the content security policy, and `OC_DOMAIN` is an approved redirect host, so the popup shows no approval page.
+
+To show Element Web in the OpenCloud app menu too, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`. The entry opens Element Web in a new tab. Embedding (`target: embedded`) does not work: the last page of the sign-in refuses to be shown in a frame.
 
 ```yaml
 external-sites:
   config:
     sites:
-      - name: Chat
+      - name: Element
         url: "https://chat.example.org"
         target: external
         icon: chat-3

@@ -2,7 +2,8 @@
 # Matrix chat: Tuwunel homeserver and the Element Web client.
 # Users sign in through an OpenID Connect provider, by default the Keycloak of
 # idm/ldap-keycloak.yml. Element Web runs in a browser tab of its own, it is not embedded
-# in OpenCloud. Combine with traefik/matrix.yml or external-proxy/matrix.yml.
+# in OpenCloud; the chat inside OpenCloud is the web extension "matrix-chat".
+# Combine with traefik/matrix.yml or external-proxy/matrix.yml.
 services:
   opencloud:
     environment:
@@ -38,8 +39,9 @@ services:
       TUWUNEL_IDENTITY_PROVIDER__0__CALLBACK_URL: https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}/_tuwunel/sso/callback/${MATRIX_OIDC_CLIENT_ID:-tuwunel}
       # the provider is our own: a user keeps the Matrix account named like the provider username
       TUWUNEL_IDENTITY_PROVIDER__0__TRUSTED: "true"
-      # sign-ins from our own web client skip the approval page
-      TUWUNEL_AUTHENTICATION__OIDC__APPROVED_REDIRECT_HOSTS: '["${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}"]'
+      # sign-ins from our own web clients skip the approval page: Element Web and the
+      # chat web extension of OpenCloud. Host names without port
+      TUWUNEL_AUTHENTICATION__OIDC__APPROVED_REDIRECT_HOSTS: '["${MATRIX_CHAT_DOMAIN:-chat.opencloud.test}", "${OC_DOMAIN:-cloud.opencloud.test}"]'
     volumes:
       - ${TUWUNEL_DATA_DIR:-tuwunel-data}:/var/lib/tuwunel
     ulimits:
