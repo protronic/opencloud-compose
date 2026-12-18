@@ -1,8 +1,9 @@
 # Matrix chat in OpenCloud: plan
 
 Status and plan for the chat integration that starts with the modules in this directory.
-The modules are adjusted to the decisions below (step 0, tested), and the web extension of
-step 1 is built in here; its acceptance on the demo stack is open. This file is updated as the work proceeds.
+The modules are adjusted to the decisions below (step 0, tested), and the web extension with
+steps 1, 1b and 2 is built in here; its acceptance by a person is open. This file is updated as
+the work proceeds.
 
 ## Goal
 
@@ -22,8 +23,9 @@ files and uses the OpenCloud dialogs.
 - **Element Web stays the full client**, opened in a tab of its own. The extension does not
   rebuild Element.
 - **Rooms are not encrypted.**
-- **The members of a space room follow the members of the OpenCloud space.** OpenCloud leads,
-  the sync runs only towards Matrix.
+- **The members of a space room follow the members of the OpenCloud space.** OpenCloud leads.
+  The extension aligns the room when a member opens the chat of the space; there is no service
+  of its own.
 - **Users are found by name.** Inside OpenCloud the extension searches with the user search of
   OpenCloud, like the sharing dialog. The user search of Tuwunel lists every account of the
   server (`TUWUNEL_DIRECTORY__USERS__SHOW_ALL_LOCAL=true`), so Element finds them by name too.
@@ -120,23 +122,39 @@ Checked on the demo stack (2026-12-18):
 | "New conversation" of the extension | The search shows the hits of the OpenCloud search without the own user, from the minimum length of the capabilities on. A hit opens the direct room, a second time the same one |
 | User name `Ada.Lovelace` without an account | Invited as `@ada.lovelace:<server name>`, the conversation says that the user has not opened the chat yet. At the first sign-in Tuwunel created exactly that account, and the invitation was there as a direct message |
 
-### Step 2: space rooms and member sync
+### Step 2: space rooms in the sidebar
 
-A small service `matrix-space-sync` as a compose module of its own (`matrix/space-sync.yml`,
-image added by the schema in `AGENTS.md`).
+A "Chat" tab in the sidebar of a project space, its folders and files, with the room of the
+space (protronic/web-app-matrix-chat#12). Everything happens in the extension with the rights
+of the signed-in user, like "New conversation". The service `matrix-space-sync` planned here
+before is dropped.
 
-- **OpenCloud side:** reads all project spaces and their members through the Graph API with a
-  service account.
-- **Matrix side:** an application service with a bot account. It creates one room per project
-  space (alias from the space id, name of the space), invites new members and removes those who
-  left. "Can manage" becomes moderator.
-- **Trigger:** periodically, and the extension triggers a sync when someone opens the chat of a
-  space.
-- **Accounts appear at the first sign-in to the chat.** A member without an account is invited
-  by the next run after that sign-in. The extension accepts invitations of the bot
-  automatically.
-- **Extension:** a "Chat" panel in the sidebar of a space, a folder and a file, with the
-  timeline and the composer of the space room.
+- [x] The tab shows the room with the alias `#oc-space-<UUID of the space>:<server name>`.
+- [x] Without a room, a member with "Can manage" sets the chat up with a button. The extension
+      creates the room, named like the space, and invites all members of the space, members of
+      groups included. "Can manage" becomes moderator, every member may write.
+- [x] An invited member joins by opening the tab.
+- [x] Opening the tab aligns the room: missing members are invited. For a moderator it also
+      removes who left the space and takes over a new name of the space.
+- [ ] Acceptance on the demo stack by a person, together with step 1.
+
+Limits: who leaves the space stays in the room until a moderator opens the tab. The creator of
+the room has the highest level in room version 12 and cannot be removed by others. The room of a
+disabled or deleted space stays.
+
+Checked on the demo stack (2026-12-18):
+
+| Item | Result |
+|---|---|
+| Members of a space | Every member, also with "Can view", reads the permissions of the space, the members of a group and the user names with the own token. A user who is no member gets 404 |
+| Tab | Shown for the space, a folder and a file in it, not in the personal space |
+| Setting up | A member with "Can edit" sees a notice, a member with "Can manage" the button. The room was there after 4 seconds, with invitations for all members and the member of a group |
+| Joining | Members with "Can edit" and "Can view" and the group member were in the room after opening the tab and could write |
+| Aligning | A new member of the space was invited when another member opened the tab. A removed member left the room and a new name arrived when the creator opened the tab |
+
+Checked for the service, not used: an app token (`auth-app`, `PROXY_ENABLE_APP_AUTH`) reads all
+project spaces through the Graph API where a password does not work with Keycloak, and Tuwunel
+takes an application service from environment variables (`TUWUNEL_APPSERVICE__<ID>__...`).
 
 ### Step 3: files
 
@@ -153,13 +171,10 @@ image added by the schema in `AGENTS.md`).
 
 ## Open questions
 
-- May members with "Can view" write in the room or only read?
-- Do only project spaces get a room, or shares too?
-- Which permission does the service account need to read all spaces and their members through
-  the Graph API?
-- Can accepting the invitation be avoided in Tuwunel (admin command `force-join-room`)? That
-  matters for users who only use Element.
-- What happens to the room when a space is disabled or deleted?
+- Do shared folders outside of project spaces get a chat too? Today only project spaces do.
+- Is it enough that a removed member leaves the room only when a moderator opens the tab? A
+  service with a bot account would remove at once, see step 2.
+- Users who only use Element accept the invitation to a space room by hand.
 - Element Web still offers encryption although the server refuses it. It reads a policy
   (`io.element.e2ee` with `force_disable`) from `/.well-known/matrix/client` of the server
   name. Tuwunel cannot add that field, so the proxy would have to serve the file. Not tested:
