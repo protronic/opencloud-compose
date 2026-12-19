@@ -301,7 +301,12 @@ matrix-chat:
     homeserverUrl: "https://matrix.example.org"
     # optional: URL of Element Web (MATRIX_CHAT_DOMAIN) for the "Open in Element" links
     elementWebUrl: "https://chat.example.org"
+    # optional: false turns off the unread counter in the top bar, its background
+    # requests to the homeserver and the browser notifications (default: true)
+    #notifications: false
 ```
+
+While OpenCloud is open in a browser tab, a chat symbol in the top bar counts unread messages and invitations. Users can turn on browser notifications in the "Chat" view. There is no push while the browser is closed; use Element for that.
 
 `matrix/tuwunel.yml` covers the rest: the homeserver is listed under `connect-src` of the content security policy, and `OC_DOMAIN` is an approved redirect host, so the popup shows no approval page.
 

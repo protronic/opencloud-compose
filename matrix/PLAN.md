@@ -191,11 +191,41 @@ Checked on the demo stack (2026-12-19):
 Not checked: the context menu in the trash and in public links, the dialog without any room and
 the view in Element Web (identity check, see the open questions).
 
-### Step 4: finish
+### Step 4: notifications and finish
 
-- Notifications for new messages.
-- German and English texts.
-- Documentation in the README and in `.env.example`.
+Who works in OpenCloud without the chat open notices new messages and invitations
+(protronic/web-app-matrix-chat#22). Everything runs in the browser with the session of the user;
+there is no service and no change to the homeserver.
+
+- [x] A chat symbol with a counter in the top bar of OpenCloud, in every area, as soon as there
+      is a chat session. It counts what the homeserver counts as notifications plus the open
+      invitations. A click opens the chat, with exactly one unread room that room.
+- [x] The counts come from plain `/sync` requests in the background, without loading the Matrix
+      SDK. While the chat is open the running client delivers them.
+- [x] Browser notifications, off by default, switched on by the user in the "Chat" view: for a
+      new message and a new invitation when the room is not open in the foreground, with room,
+      sender and the beginning of the text, without sound, once for several tabs.
+- [x] `notifications: false` in `apps.yaml` turns off the counter, the background requests and
+      the notifications.
+- [x] The build ships `THIRD-PARTY-LICENSES.txt`, `pnpm run release:zip` packs the extension.
+- [x] German and English texts, README of the extension, README section "With Matrix Chat".
+- [ ] Acceptance on the demo stack by a person, together with step 1.
+
+Limits: notifications only while OpenCloud is open in a browser tab, no push with the browser
+closed. The notification bell of OpenCloud is not used, it would need a service on the server.
+
+Checked on the demo stack (2026-12-19):
+
+| Item | Result |
+|---|---|
+| Tuwunel | The first `/sync` answer carries all rooms with counts and the open invitations with room name and inviter. A new message wakes the waiting request at once, `notification_count` comes without `highlight_count`. An own message and a read receipt set the counts of the room to 0. Presence events arrive despite the filter and wake the request |
+| Counter | Rises with messages and invitations, matches the room list, falls after reading, also after a read receipt from another client. Outside the chat the SDK is not loaded; a quiet minute had 4 `/sync` requests |
+| Failures | Homeserver unreachable: growing gaps, the counter keeps its value and recovers. Expired token: one request to the token endpoint, no 401. Session removed elsewhere: one 401, one renewal, then no requests and no symbol. No requests after signing out of the chat or of OpenCloud |
+| Notifications | With a recorded Notification API: none with the switch off, one for a message with the room not in the foreground, for a file reference "Datei: <name>", for an invitation; none for own messages; one for two tabs; a click opens the room. A refused permission shows a hint |
+| Option | `notifications: false`: no symbol, no switch, no background requests, the chat works |
+
+Not checked: real notifications of Chrome and Firefox on screen, Element Web as the second
+client, muted rooms and own push rules.
 
 ## Open questions
 
