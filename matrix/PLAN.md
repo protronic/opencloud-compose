@@ -158,10 +158,38 @@ takes an application service from environment variables (`TUWUNEL_APPSERVICE__<I
 
 ### Step 3: files
 
-- File action "Share in chat": creates an OpenCloud link and sends it to the room. The file and
-  its permissions stay in OpenCloud.
-- Attachments in the composer through the OpenCloud file picker instead of an upload to the chat.
-- OpenCloud links in the timeline show as a file card and open the file in OpenCloud.
+Files of OpenCloud are shared in the chat as a reference and are not uploaded to the chat server
+(protronic/web-app-matrix-chat#13). The file and its permissions stay in OpenCloud; sharing in
+the chat creates no share and no link.
+
+- [x] File action "Share in chat" in the context menu of a file or a folder. In a project space
+      the room of the space is preselected.
+- [x] Attachments in the composer through the OpenCloud file picker instead of an upload to the
+      chat, in the "Chat" view and in the tab of the sidebar.
+- [x] A reference is a plain text message with the name and the permanent link
+      (`<OpenCloud>/f/<id>`), so every client shows it as text with a link. The extension adds
+      the field `io.github.protronic.opencloud.file` (id, name, kind) and shows a file card that
+      opens the file in OpenCloud in a new tab. A bare permanent link of the own OpenCloud
+      becomes a card too, links to other addresses do not.
+- [x] The card shows the current name of the file. A member of the room without access to the
+      file sees the name from the message and a notice.
+- [ ] Acceptance on the demo stack by a person, together with step 1.
+
+Limits: who reads a reference needs access to the file in OpenCloud, the chat grants none. One
+message carries one file, several attachments become several messages.
+
+Checked on the demo stack (2026-12-19):
+
+| Item | Result |
+|---|---|
+| Sharing | "Share in chat" for a file and a folder, also under "Shared with me". The reference carries the id of the original and the owner opens the file from the card. No new share and no link on the file |
+| Lookup | `GET graph/v1.0/drives/{driveId}/items/{itemId}` answers 200 with the name for members and for a file shared with the user, and 404 without access or for an unknown id. The same path under `v1beta1` only serves the share jail and answers 400 |
+| Card | New name after renaming the file, notice without access, card for a bare link, no card for a foreign address or for `http://` |
+| Attaching | The file picker opens in an iframe of the same origin; the CSP of the demo allows it (`frame-src 'self'`). It starts in the personal space, in the tab in the space |
+| Tab | With a long history the tab fills the visible height of the sidebar, only the history scrolls and the composer stays visible |
+
+Not checked: the context menu in the trash and in public links, the dialog without any room and
+the view in Element Web (identity check, see the open questions).
 
 ### Step 4: finish
 
