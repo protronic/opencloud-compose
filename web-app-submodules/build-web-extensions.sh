@@ -46,6 +46,7 @@ STANDALONE_PNPM_SUBMODULES=(
   "flowberry|flowberry|dist/web"
   "emlviewer|emlviewer|dist/web"
   "md-preview|md-preview|dist/web"
+  "matrix-chat|web-app-matrix-chat|dist/web"
 )
 
 if [[ -f "${ROOT_DIR}/.env" ]]; then
@@ -118,6 +119,7 @@ Standalone submodule repos (aliases in parentheses):
   flowberry — private submodule (protronic/flowberry)
   emlviewer (eml-viewer, eml) — .eml e-mail preview
   md-preview (web-app-md-preview) — GitHub-style Markdown preview
+  matrix-chat (web-app-matrix-chat) — Matrix chat, needs matrix/tuwunel.yml
   mdpresentation-viewer (presentation-viewer, web-app-presentation-viewer)
 
 Options:
