@@ -1,0 +1,28 @@
+---
+# Creates the OpenID Connect client for Tuwunel in the Keycloak of idm/ldap-keycloak.yml.
+# The job waits for the openCloud realm, creates the client when it is missing and exits.
+services:
+  tuwunel:
+    depends_on:
+      keycloak-matrix-client:
+        condition: service_completed_successfully
+
+  keycloak-matrix-client:
+    image: ${KEYCLOAK_MATRIX_CLIENT_DOCKER_IMAGE:-quay.io/keycloak/keycloak}:${KEYCLOAK_MATRIX_CLIENT_DOCKER_TAG:-26.8.2}
+    networks:
+      opencloud-net:
+    entrypoint: [ "/bin/sh", "/opt/keycloak/bin/matrix-client-init.sh" ]
+    volumes:
+      - "./config/keycloak/matrix-client-init.sh:/opt/keycloak/bin/matrix-client-init.sh"
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-kcadmin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      MATRIX_OIDC_CLIENT_ID: ${MATRIX_OIDC_CLIENT_ID:-tuwunel}
+      MATRIX_OIDC_CLIENT_SECRET: ${MATRIX_OIDC_CLIENT_SECRET:-changeme}
+      MATRIX_URL: https://${MATRIX_DOMAIN:-matrix.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
+    depends_on:
+      - keycloak
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: on-failure
