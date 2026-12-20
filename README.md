@@ -348,6 +348,7 @@ Compose stops with the name of the variable if a required variable is missing.
 | `MISTRAL_API_KEY` | **Required.** API key for the Mistral agent. |
 | `MINDROOM_CLAUDE_MODEL` | **Optional.** Claude model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
 | `MINDROOM_MISTRAL_MODEL` | **Optional.** Mistral model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
+| `MINDROOM_CLAUDE_CONTEXT_WINDOW`, `MINDROOM_MISTRAL_CONTEXT_WINDOW` | **Optional.** Context window of the model in tokens; MindRoom uses it to compact long conversations. Check the model card when you change a model. |
 | `MINDROOM_ADMINS` | **Optional.** JSON list of platform administrator Matrix user IDs; default `[]`. |
 | `MINDROOM_ROOM_INVITES` | **Optional.** JSON list of users invited to the managed room; default `[]`. |
 | `MINDROOM_ACCEPT_INVITES_FROM` | **Optional.** JSON list of users whose invitations to additional rooms the agents accept; default `[]`. |
@@ -365,7 +366,7 @@ At first start, MindRoom creates the accounts `@mindroom_claude`, `@mindroom_mis
 
 **Where data goes:** a message that an agent answers is sent, together with the room's conversation history that MindRoom includes as context, to Anthropic (Claude) or Mistral. Mistral uses `api.mistral.ai` and its OpenAI-compatible endpoint `/openai/v1`, which Mistral's documentation calls "public preview". Room topics and summaries use `models.default` (Claude). Memory is off (`memory: none`): the default (`mem0` with an OpenAI embedder) sends a request to `api.openai.com` with every message, even when no OpenAI model is configured. No tools, voice or knowledge bases are enabled. A known limitation of the pinned version is that MindRoom downloads default avatars for agents and the room from `raw.githubusercontent.com` (`mindroom-ai/assets`); this cannot be disabled.
 
-**Network and configuration:** the container is on its own network (`mindroom-net`) only with Tuwunel, so it cannot reach OpenCloud, Keycloak, LDAP or databases. It needs outbound access to the model APIs. The dashboard (port 8765) is not published and has no Traefik route. Compose generates `config.yaml` from `.env` and mounts it read-only. Make changes through `.env` and `docker compose up -d`, not through the dashboard.
+**Network and configuration:** the container is on its own network (`mindroom-net`) only with Tuwunel, so it cannot reach OpenCloud, Keycloak, LDAP or databases. It needs outbound access to the model APIs. The dashboard (port 8765) is not published and has no Traefik route. Compose generates `config.yaml` from `.env` and mounts it read-only. Make changes through `.env`, not through the dashboard. A value that only changes the generated `config.yaml` (models, room name, user lists, timezone) does not make `docker compose up -d` recreate the container; apply it with `docker compose up -d --force-recreate --no-deps mindroom`.
 
 **Measured size:** the image is about 7.2 GB unpacked and the idle container uses about 390 MB RAM. Two `nio` warnings at startup ("Error validating RoomResolveAliasResponse") are harmless.
 

@@ -64,10 +64,16 @@ configs:
         default:
           provider: anthropic
           id: ${MINDROOM_CLAUDE_MODEL:-claude-sonnet-5-5}
+          # shown by chat clients next to an answer
+          display_name: ${MINDROOM_CLAUDE_MODEL:-claude-sonnet-5-5}
+          # token budget for history replay; without it MindRoom cannot compact long conversations
+          context_window: ${MINDROOM_CLAUDE_CONTEXT_WINDOW:-200000}
           api_key: $${ANTHROPIC_API_KEY}
         mistral:
           provider: openai
           id: ${MINDROOM_MISTRAL_MODEL:-mistral-large-latest}
+          display_name: ${MINDROOM_MISTRAL_MODEL:-mistral-large-latest}
+          context_window: ${MINDROOM_MISTRAL_CONTEXT_WINDOW:-128000}
           api: chat_completions
           api_key: $${MISTRAL_API_KEY}
           extra_kwargs:

@@ -292,15 +292,31 @@ v2.1.1 and MindRoom v2026.12.576 from the module, without ports and with dummy A
       address, and the homeserver then answers with 504 from time to time. The module therefore
       sets `traefik.docker.network` on `tuwunel`, like `traefik/opencloud.yml` does for OpenCloud.
 
-Demo test (open):
+Demo test (2026-12-20, module enabled on the demo stack, placeholder API keys, checked with
+Playwright through the OpenCloud chat):
 
-- [ ] The accounts and the room are created.
-- [ ] `@claude` and `@mistral` answer in Element and in the OpenCloud chat.
-- [ ] Nobody answers without being addressed.
-- [ ] No request is sent to `api.openai.com`.
-- [ ] An allowed user invites an agent to another room, and the members there can talk to it.
-- [ ] Mistral works through the OpenAI-compatible endpoint (public preview).
+- [x] Tuwunel v2.1.1 loads the registration from `appservice_dir`; the homeserver stays reachable
+      through Traefik with the container on two networks.
+- [x] The accounts and the room `#assistants` are created; the invited users get an invitation.
+- [x] Nobody answers without being addressed.
+- [x] `@claude` and `@mistral` each reach only their own agent. With the placeholder keys the
+      agents answer with the authentication error of their provider.
+- [x] The only requests to third parties are the avatar downloads and the model calls to
+      `api.anthropic.com` and `api.mistral.ai/openai/v1/chat/completions`; none to `api.openai.com`.
+- [x] An allowed user invites an agent to another room; it joins within a second and answers a
+      member there.
+- [x] The user search finds the agent accounts.
 - [x] A fresh volume is writable for UID 1000 (throwaway project, see above).
+- [ ] `@claude` and `@mistral` answer with real API keys, in Element and in the OpenCloud chat.
+- [ ] Mistral works through the OpenAI-compatible endpoint (public preview).
+
+Found in the demo test and changed in the module:
+
+- The models had no `display_name`, so chat clients could not show which model answered, and no
+  `context_window`, so MindRoom could not compact long conversations. Both are set now; the
+  context windows are variables.
+- A value that only changes the generated `config.yaml` does not make `docker compose up -d`
+  recreate the container; the README names the command.
 
 Open points:
 
