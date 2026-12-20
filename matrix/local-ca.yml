@@ -1,0 +1,11 @@
+---
+# Local testing with certificates signed by a private CA, for example from mkcert.
+# Tuwunel verifies the certificate of the identity provider and has no switch to skip
+# that, so it gets the CA from the certs directory. This replaces the public CA bundle:
+# do not combine it with federation.
+services:
+  tuwunel:
+    environment:
+      SSL_CERT_FILE: /certs/${MATRIX_CA_FILE:-rootCA.pem}
+    volumes:
+      - "${TRAEFIK_CERTS_DIR:-./certs}:/certs:ro"

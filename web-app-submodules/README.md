@@ -15,6 +15,7 @@ web-app-typst/typst-editor/dist/web      →   OC_APPS_DIR/typst-editor/
 flowberry/dist/web                       →   OC_APPS_DIR/flowberry/
 emlviewer/dist/web                       →   OC_APPS_DIR/emlviewer/
 md-preview/dist/web                      →   OC_APPS_DIR/md-preview/
+web-app-matrix-chat/dist/web             →   OC_APPS_DIR/matrix-chat/
 web-app-presentation-viewer/dist/mdpresentation-viewer/   →   OC_APPS_DIR/mdpresentation-viewer/
 external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<name>/  (deploy-built-apps.sh)
                                                               ↓
@@ -64,6 +65,11 @@ external, prebuilt (e.g. from a CI runner)                 →   OC_APPS_DIR/<na
   folder, absolute ones against the root of the space; it also works in public links. It is
   offered under "Open with" only, so the default app for `.md` stays unchanged. External images
   (badges) are blocked by OpenCloud's content security policy and shown as a note
+- **`matrix-chat`** ([protronic/web-app-matrix-chat](https://github.com/protronic/web-app-matrix-chat))
+  adds a "Chat" menu entry with the rooms of the Matrix homeserver of `matrix/tuwunel.yml`: room
+  list, timeline, composer and unread counters. Users sign in through a popup with their
+  OpenCloud account. It needs `matrix-chat: config: homeserverUrl: <url>` in `apps.yaml`, see
+  the section "With Matrix Chat" of the main README
 - **Build output** stays in each submodule's `dist/` directory (`dist/web` for blockberry-editor)
 - **`OC_APPS_DIR`** is the directory OpenCloud reads extensions from (default: `./config/opencloud/apps`)
 - The build script **cleans** `OC_APPS_DIR` (except `.gitkeep`) and **copies** each built app into it (no symlinks)
