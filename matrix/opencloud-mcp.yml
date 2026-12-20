@@ -1,0 +1,32 @@
+---
+# Optional OpenCloud file access for the MindRoom agents.
+# Add this file after matrix/mindroom.yml. The MCP container joins both networks;
+# MindRoom itself stays off opencloud-net. No port is published and no Traefik
+# route is created. MindRoom authenticates each request with the assistant
+# account's app token through OPENCLOUD_MCP_BASIC_AUTH.
+services:
+  opencloud-mcp:
+    image: ${OPENCLOUD_MCP_DOCKER_IMAGE:-opencloudeu/opencloud-mcp}:${OPENCLOUD_MCP_DOCKER_TAG:-0.2@sha256:4036092d3dafd23478bb1e7c41d2e7f7dba9f524b4080310150caf951249b49d}
+    command: ["--listen", ":8090"]
+    networks:
+      opencloud-net:
+      mindroom-net:
+    environment:
+      OPENCLOUD_URL: http://opencloud:9200
+      OPENCLOUD_MCP_READ_ONLY: ${OPENCLOUD_MCP_READ_ONLY:-false}
+      OPENCLOUD_MCP_TOOLSETS: ${OPENCLOUD_MCP_TOOLSETS:-}
+    depends_on:
+      opencloud:
+        condition: service_started
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
+
+  mindroom:
+    environment:
+      # The inline config keeps this as a runtime ${OPENCLOUD_MCP_BASIC_AUTH} reference.
+      OPENCLOUD_MCP_BASIC_AUTH: ${OPENCLOUD_MCP_BASIC_AUTH:?set OPENCLOUD_MCP_BASIC_AUTH in .env}
+    depends_on:
+      opencloud-mcp:
+        # The pinned image has no healthcheck.
+        condition: service_started

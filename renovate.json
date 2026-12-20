@@ -24,6 +24,16 @@
       "automerge": false
     },
     {
+      "matchPackageNames": ["ghcr.io/mindroom-ai/mindroom"],
+      "schedule": ["* 0-3 * * 1"],
+      "automerge": false
+    },
+    {
+      "matchPackageNames": ["opencloudeu/opencloud-mcp"],
+      "schedule": ["* 0-3 * * 1"],
+      "automerge": false
+    },
+    {
       "matchPackageNames": ["postgres"],
       "matchManagers": ["docker-compose"],
       "allowedVersions": "/^17\\.\\d+-alpine$/"
