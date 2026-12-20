@@ -29,6 +29,9 @@ files and uses the OpenCloud dialogs.
 - **Users are found by name.** Inside OpenCloud the extension searches with the user search of
   OpenCloud, like the sharing dialog. The user search of Tuwunel lists every account of the
   server (`TUWUNEL_DIRECTORY__USERS__SHOW_ALL_LOCAL=true`), so Element finds them by name too.
+- **Optional AI agents:** [MindRoom](https://github.com/mindroom-ai/mindroom) adds Claude and
+  Mistral as Matrix users through `matrix/mindroom.yml`. The module is built; acceptance on the
+  demo stack is pending (step 5).
 
 ## Result of the first demo test (2026-12-17)
 
@@ -226,6 +229,81 @@ Checked on the demo stack (2026-12-19):
 
 Not checked: real notifications of Chrome and Firefox on screen, Element Web as the second
 client, muted rooms and own push rules.
+
+### Step 5: agents (built, demo test pending)
+
+Claude and Mistral as Matrix users through [MindRoom](https://github.com/mindroom-ai/mindroom), in
+the module `matrix/mindroom.yml`. All settings are made through `.env`; Tuwunel remains the
+homeserver.
+
+A manual preliminary test on the demo stack (2026-12-20) connected MindRoom v2026.12.575 to
+Tuwunel v2.1.1 as an application service. An agent answered in Element and in the OpenCloud chat.
+
+| Item | Result |
+|---|---|
+| Resources | Image 7.2 GB unpacked; about 390 MB RAM while idle |
+| Accounts | `@mindroom_<agent>`, `@mindroom_router` and `@mindroom_user` were created |
+| Room and space | A managed room and a space named "MindRoom" were created |
+| Default memory | `mem0` requested `api.openai.com` with every message |
+| Configuration | Changes took effect without a restart in the manual setup |
+| Startup warnings | Two harmless `nio` warnings ("Error validating RoomResolveAliasResponse") |
+
+Decisions:
+
+- [x] Use the official Tuwunel image, not the `mindroom-tuwunel` fork.
+- [x] Register the application service from configuration: `TUWUNEL_APPSERVICE_DIR` plus a
+      registration file as a Compose config, with `url: null`,
+      `sender_localpart: mindroom-appservice` and the exclusive namespace
+      `^@mindroom_.*:<server name>$`.
+- [x] Dots in the server name are not escaped in the regex because Compose cannot escape them.
+      Tuwunel v2.1.1 additionally checks that the user belongs to its own server name
+      (`src/service/appservice/registration_info.rs`).
+- [x] Set `TUWUNEL_DIRECTORY__USERS__SHOW_APPSERVICE=true` so that the agents appear in user search.
+- [x] Use an own network `mindroom-net`; do not publish the dashboard.
+- [x] Provide MindRoom's `config.yaml` as an inline Compose config, mounted read-only, with values
+      from `.env`.
+- [x] Use `${ANTHROPIC_API_KEY}` and `${MISTRAL_API_KEY}` for the respective models. MindRoom
+      resolves them from the environment at runtime, so the Mistral key is never used as
+      `OPENAI_API_KEY`.
+- [x] Configure Mistral with `provider: openai`, `api: chat_completions` and
+      `base_url: https://api.mistral.ai/openai/v1`; `models.default` is Claude.
+- [x] Set `memory: none` and disable tools (`tools: []`, `include_default_tools: false`,
+      `defaults.tools: []`), voice, calls, knowledge graph and desktop pairing.
+- [x] Use `thread_mode: room` and `reply_mode: mentions`.
+- [x] Renovate: no automerge and a weekly time window.
+
+The module is built; the demo test is pending. Checked during the build:
+
+- [x] `docker compose config -q`.
+- [x] `mindroom config validate` in the pinned image (v2026.12.576): "Configuration is valid".
+- [x] Tuwunel v2.1.1 loads the registration (`Appservices (1): mindroom`) in a short start without
+      ports or volumes.
+
+Checked after the build (2026-12-20) in a throwaway Compose project of its own, with Tuwunel
+v2.1.1 and MindRoom v2026.12.576 from the module, without ports and with dummy API keys:
+
+- [x] Both containers start together without a restart; the agent and service accounts log in,
+      the room `#assistants` and the space are created, and both agents join the room.
+- [x] A fresh named volume is writable for UID 1000.
+- [x] The rendered `config.yaml` holds the `${...}` references, not the keys.
+- [x] At startup the only requests to third parties are three avatar downloads from
+      `raw.githubusercontent.com`.
+
+Demo test (open):
+
+- [ ] The accounts and the room are created.
+- [ ] `@claude` and `@mistral` answer in Element and in the OpenCloud chat.
+- [ ] Nobody answers without being addressed.
+- [ ] No request is sent to `api.openai.com`.
+- [ ] An allowed user invites an agent to another room, and the members there can talk to it.
+- [ ] Mistral works through the OpenAI-compatible endpoint (public preview).
+- [x] A fresh volume is writable for UID 1000 (throwaway project, see above).
+
+Open points:
+
+- Avatar downloads from `raw.githubusercontent.com` cannot be disabled in this version; local
+  avatars may be an option.
+- Dashboard changes are not possible with the read-only configuration.
 
 ## Open questions
 

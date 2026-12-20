@@ -275,6 +275,7 @@ COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycl
 | File | Purpose |
 | ---- | ------- |
 | `matrix/tuwunel.yml` | Tuwunel and Element Web |
+| `matrix/mindroom.yml` | MindRoom: AI agents "Claude" and "Mistral" as Matrix users (optional) |
 | `matrix/keycloak-client.yml` | Creates the client `tuwunel` in the `openCloud` realm of `idm/ldap-keycloak.yml` when it is missing |
 | `traefik/matrix.yml` | Routes `MATRIX_DOMAIN` and `MATRIX_CHAT_DOMAIN` through Traefik |
 | `external-proxy/matrix.yml` | Publishes Tuwunel on `127.0.0.1:8008` and Element Web on `127.0.0.1:8009` for an external proxy |
@@ -323,6 +324,50 @@ external-sites:
 ```
 
 For a local test with `.env.demo-server.example`, use the Matrix `COMPOSE_FILE` line of that file. Tuwunel verifies the certificate of Keycloak, so the certificates in `certs/` have to be signed by a CA that is stored there as `rootCA.pem` (`MATRIX_CA_FILE`).
+
+#### AI agents (MindRoom)
+
+[MindRoom](https://github.com/mindroom-ai/mindroom) optionally adds two AI agents as Matrix users: `@mindroom_claude` uses the Anthropic API and `@mindroom_mistral` uses the Mistral API. MindRoom is not a homeserver; Tuwunel remains the homeserver.
+
+Address an agent in a room with `@claude` or `@mistral` as plain text, with its full ID (`@mindroom_claude:<server name>`, for example `@mindroom_claude:example.org`), or with a Matrix mention in Element or the OpenCloud chat. Without an address, nobody answers (`reply_mode: mentions`). Agents answer in the room, not in threads (`thread_mode: room`), because the OpenCloud chat has no threads.
+
+To enable the agents, add `matrix/mindroom.yml` after `matrix/tuwunel.yml` in `COMPOSE_FILE`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycloak.yml:traefik/ldap-keycloak.yml:matrix/tuwunel.yml:matrix/mindroom.yml:matrix/keycloak-client.yml:traefik/matrix.yml
+```
+
+Compose stops with the name of the variable if a required variable is missing.
+
+| Name | Meaning |
+| ---- | ------- |
+| `MINDROOM_API_KEY` | **Required.** Protects the dashboard and API, although neither is published. |
+| `MINDROOM_AS_TOKEN` | **Required.** Application-service token MindRoom uses to authenticate to Tuwunel. Generate it with `openssl rand -hex 32`. |
+| `MINDROOM_HS_TOKEN` | **Required.** Application-service token Tuwunel uses for MindRoom. Generate a different token with `openssl rand -hex 32`. |
+| `ANTHROPIC_API_KEY` | **Required.** API key for the Claude agent and the default model. |
+| `MISTRAL_API_KEY` | **Required.** API key for the Mistral agent. |
+| `MINDROOM_CLAUDE_MODEL` | **Optional.** Claude model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
+| `MINDROOM_MISTRAL_MODEL` | **Optional.** Mistral model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
+| `MINDROOM_ADMINS` | **Optional.** JSON list of platform administrator Matrix user IDs; default `[]`. |
+| `MINDROOM_ROOM_INVITES` | **Optional.** JSON list of users invited to the managed room; default `[]`. |
+| `MINDROOM_ACCEPT_INVITES_FROM` | **Optional.** JSON list of users whose invitations to additional rooms the agents accept; default `[]`. |
+| `MINDROOM_ROOM_NAME` | **Optional.** Display name of the managed room. |
+| `MINDROOM_TIMEZONE` | **Optional.** IANA timezone for dates, times and schedules. |
+| `MINDROOM_DATA_DIR` | **Optional.** Local data directory; it must be owned by UID/GID 1000:1000. |
+| `MINDROOM_DOCKER_IMAGE` | **Optional.** Docker image for the MindRoom container. |
+| `MINDROOM_DOCKER_TAG` | **Optional.** Docker tag for the MindRoom container; defaults to the pinned version. |
+
+In `.env`, enclose the JSON lists in single quotes, for example `MINDROOM_ROOM_INVITES='["@alan:example.org"]'`.
+
+At first start, MindRoom creates the accounts `@mindroom_claude`, `@mindroom_mistral`, `@mindroom_router` and `@mindroom_user`, the managed room (alias `#assistants:<server name>`, display name from `MINDROOM_ROOM_NAME`) and a space named "MindRoom". With an empty `MINDROOM_ROOM_INVITES`, nobody is invited; enter at least one user. Users in `MINDROOM_ACCEPT_INVITES_FROM` can invite the agents to other rooms; there, every member who has joined can talk to the agent.
+
+**Application service:** registration with a password remains disabled, so MindRoom registers its accounts as an application service. `matrix/mindroom.yml` places the registration in Tuwunel's `appservice_dir`: `id: mindroom`, an exclusive `@mindroom_*` namespace on its own server name, and no URL (`url: null`). If an `id` of `mindroom` or the same `as_token` has already been registered through the admin room, Tuwunel aborts loading application services at startup. Before starting it, run `!admin appservices unregister mindroom` in the admin room.
+
+**Where data goes:** a message that an agent answers is sent, together with the room's conversation history that MindRoom includes as context, to Anthropic (Claude) or Mistral. Mistral uses `api.mistral.ai` and its OpenAI-compatible endpoint `/openai/v1`, which Mistral's documentation calls "public preview". Room topics and summaries use `models.default` (Claude). Memory is off (`memory: none`): the default (`mem0` with an OpenAI embedder) sends a request to `api.openai.com` with every message, even when no OpenAI model is configured. No tools, voice or knowledge bases are enabled. A known limitation of the pinned version is that MindRoom downloads default avatars for agents and the room from `raw.githubusercontent.com` (`mindroom-ai/assets`); this cannot be disabled.
+
+**Network and configuration:** the container is on its own network (`mindroom-net`) only with Tuwunel, so it cannot reach OpenCloud, Keycloak, LDAP or databases. It needs outbound access to the model APIs. The dashboard (port 8765) is not published and has no Traefik route. Compose generates `config.yaml` from `.env` and mounts it read-only. Make changes through `.env` and `docker compose up -d`, not through the dashboard.
+
+**Measured size:** the image is about 7.2 GB unpacked and the idle container uses about 390 MB RAM. Two `nio` warnings at startup ("Error validating RoomResolveAliasResponse") are harmless.
 
 ### With Monitoring
 
@@ -581,7 +626,7 @@ This repository uses a modular approach with multiple compose files:
 - `external-proxy/` - Configuration for external reverse proxies
 - `radicale/` - Radicale configuration
 - `yjs/` - Yjs server configuration (collaborative editing)
-- `matrix/` - Matrix chat (Tuwunel homeserver and Element Web)
+- `matrix/` - Matrix chat (Tuwunel homeserver and Element Web, and optional MindRoom AI agents)
 - `ai/` - AI assistant with Mistral for the typst-editor and Euro Office (see [ai/README.md](ai/README.md))
 - `config/` - Configuration files for OpenCloud, Keycloak, and LDAP
 
