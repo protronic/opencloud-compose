@@ -324,6 +324,67 @@ Open points:
   avatars may be an option.
 - Dashboard changes are not possible with the read-only configuration.
 
+### Step 6: read-only OpenCloud files through MCP
+
+The optional `matrix/opencloud-mcp.yml` module gives both MindRoom agents read-only access to files
+visible to a dedicated OpenCloud assistant account. The interface uses the individually maintained
+[`opencloud-mcp`](https://github.com/adrianofoschi/opencloud-mcp) image at the version pinned in the
+compose file.
+
+Decisions for the implementation:
+
+- **Module and tools:** add `matrix/opencloud-mcp.yml` after `matrix/mindroom.yml`; give both agents
+  the `mcp_opencloud` toolkit with read-only `search_files` and `read_file` tools (model-visible
+  names `opencloud_search_files` and `opencloud_read_file`), with no file write access.
+- **Account and secrets:** use a dedicated OpenCloud account with an expiring app token and a separate
+  Bearer secret shared by MindRoom and MCP. Document token rotation and keep real values out of Git.
+- **Network:** attach only MCP to both `opencloud-net` and `mindroom-net`; MindRoom stays off
+  `opencloud-net`. MCP publishes no port and gets no Traefik route.
+- **App authentication:** the module sets `PROXY_ENABLE_APP_AUTH=true`, while `auth-app` belongs in
+  `START_ADDITIONAL_SERVICES`. Compose uses the last `OC_ADD_RUN_SERVICES` value and both office modules
+  set that key, so this avoids an MCP/office overwrite and works with either office module and either
+  relative MCP/office file order.
+  Demo check (2026-12-20, OpenCloud 9.3.0): `auth-app` already runs without the entry, an app token
+  created with `opencloud auth-app create` lists a space and reads a file over WebDAV, a wrong token
+  gets 401; adding `auth-app` to `START_ADDITIONAL_SERVICES` starts cleanly as well.
+- **Configuration:** keep the MCP entry variable-controlled in MindRoom's existing inline configuration
+  rather than maintaining a second partial copy. The `OPENCLOUD_MCP_*` variables are an opt-in and
+  must stay unset or empty without the module. Document `--force-recreate` for inline changes.
+- **File references:** for a trailing name and `https://<host>/f/<id>`, search by name, require an exact
+  link match, read the matching file and follow `nextOffset`. No match or failure must be reported;
+  content must never be invented. The assistant account must belong to the space.
+
+Implementation and validation status:
+
+- [x] Document setup, networks, invitation globs, forthcoming chat settings and all four security limits
+      in the README; add commented demo settings in `config/opencloud/apps.matrix-demo.yaml`.
+- [x] `docker compose config -q` passes for the baseline, the MCP module, and combinations with
+      Collabora or Euro Office plus Tika. Both MCP/Collabora file orders retain `auth-app,collaboration`.
+- [x] Without the module and with the new variables unset or empty, the rendered baseline is byte-identical.
+      Omitting a required MCP variable stops Compose with that variable's name.
+- [x] `mindroom config validate` passes in the pinned MindRoom image for the baseline and MCP
+      configurations, without network access. The rendered inner YAML parses, both agents receive
+      `mcp_opencloud`, and the MindRoom config contains only the runtime token reference, not its value.
+- [x] Source review of the pinned opencloud-mcp release (commit `16c4f745`) and MindRoom release
+      (commit `6bd0e248`) found matching stateless Streamable HTTP initialization mechanics. This is
+      not a live interoperability test; the human checks below remain open.
+
+Human acceptance checks:
+
+- [ ] Create a real app token for the assistant account, verify MCP authentication with it, and rehearse
+      expiration/rotation without committing the token.
+- [ ] Share a file in a space room and address an agent. Verify name search, exact-link selection, actual
+      file contents and `nextOffset` continuation for a long file.
+- [ ] Request a file from a space where the assistant account is not a member. Verify an explicit no-match
+      or denied-read response and no invented content.
+- [ ] Read a PDF with `OPENCLOUD_MCP_TIKA_URL=http://tika:9998` and content-search it through
+      the OpenCloud full-text index provided by `search/tika.yml`.
+- [ ] Prove compatibility between the server's stateless Streamable HTTP handler and MindRoom's Python
+      `mcp` 2.3.0 client. Source inspection alone does not establish this interoperability.
+- [ ] Confirm the target architecture and decide whether to operate the individually maintained image;
+      the reviewed manifest publishes linux/amd64 only. Also verify that OpenCloud returns a `link`
+      matching the chat permanent link, because the upstream field is optional and is not normalized.
+
 ## Open questions
 
 - Do shared folders outside of project spaces get a chat too? Today only project spaces do.

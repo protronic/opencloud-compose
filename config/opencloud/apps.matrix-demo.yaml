@@ -8,6 +8,10 @@ matrix-chat:
   config:
     homeserverUrl: "https://matrix.test.oc:9200"
     elementWebUrl: "https://chat.test.oc:9200"
+    # Forthcoming matrix-chat settings; both are required for automatic assistant
+    # membership in space rooms. The OpenCloud account itself is not invited.
+    #assistantUser: "kiext"
+    #assistantMatrixIds: ["@mindroom_claude:matrix.test.oc", "@mindroom_mistral:matrix.test.oc"]
 external-sites:
   config:
     sites:

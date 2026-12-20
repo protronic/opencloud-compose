@@ -57,6 +57,10 @@ configs:
             # tuwunel also checks that the user belongs to its own server name.
             regex: '^@mindroom_.*:${MATRIX_SERVER_NAME:-${MATRIX_DOMAIN:-matrix.opencloud.test}}$$'
 
+  # Optional MCP uses one-line flow YAML because Compose replacements cannot span
+  # lines. With OPENCLOUD_MCP_TOKEN unset, the original blank line, roles and
+  # empty agent tool lists render unchanged. Set it only with opencloud-mcp.yml;
+  # leave it unset or empty otherwise.
   mindroom-config:
     content: |
       # default serves the claude agent and room topics or summaries.
@@ -78,14 +82,14 @@ configs:
           api_key: $${MISTRAL_API_KEY}
           extra_kwargs:
             base_url: https://api.mistral.ai/openai/v1
-
+      ${OPENCLOUD_MCP_TOKEN:+mcp_servers: {opencloud: {transport: streamable-http, url: http://opencloud-mcp:3000/mcp, headers: {Authorization: 'Bearer $${OPENCLOUD_MCP_TOKEN}'}, allow_private_network: true}}}
       agents:
         claude:
           display_name: Claude
-          role: General-purpose AI assistant.
+          role: General-purpose AI assistant.${OPENCLOUD_MCP_TOKEN:+ When a message ends with a file name and an OpenCloud link of the form https://<host>/f/<id>, use opencloud_search_files (the search_files tool) with the name, select only the hit whose link exactly matches the message link, pass its file field to opencloud_read_file (the read_file tool), and use each returned nextOffset as offset for further reads. If no exact hit is found or reading fails, say so and mention that the assistant account must be a member of the file's space; never invent file contents.}
           model: default
           rooms: [assistants]
-          tools: []
+          tools: [${OPENCLOUD_MCP_TOKEN:+mcp_opencloud}]
           include_default_tools: false
           accept_invites: ${MINDROOM_ACCEPT_INVITES_FROM:-[]}
           access:
@@ -95,10 +99,10 @@ configs:
           knowledge_graph: false
         mistral:
           display_name: Mistral
-          role: General-purpose AI assistant.
+          role: General-purpose AI assistant.${OPENCLOUD_MCP_TOKEN:+ When a message ends with a file name and an OpenCloud link of the form https://<host>/f/<id>, use opencloud_search_files (the search_files tool) with the name, select only the hit whose link exactly matches the message link, pass its file field to opencloud_read_file (the read_file tool), and use each returned nextOffset as offset for further reads. If no exact hit is found or reading fails, say so and mention that the assistant account must be a member of the file's space; never invent file contents.}
           model: mistral
           rooms: [assistants]
-          tools: []
+          tools: [${OPENCLOUD_MCP_TOKEN:+mcp_opencloud}]
           include_default_tools: false
           accept_invites: ${MINDROOM_ACCEPT_INVITES_FROM:-[]}
           access:
