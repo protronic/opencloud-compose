@@ -1,34 +1,20 @@
 ---
-# Optional read-only OpenCloud file access for the MindRoom agents.
-# Add this file after matrix/mindroom.yml. The new MCP container joins both
-# networks; MindRoom itself stays off opencloud-net. No port is published and no
-# Traefik route is created.
-# Prerequisite: add "auth-app" to START_ADDITIONAL_SERVICES. Do not set
-# OC_ADD_RUN_SERVICES here: the office modules set that key too, and Compose uses
-# the value from the last file in COMPOSE_FILE.
+# Optional OpenCloud file access for the MindRoom agents.
+# Add this file after matrix/mindroom.yml. The MCP container joins both networks;
+# MindRoom itself stays off opencloud-net. No port is published and no Traefik
+# route is created. MindRoom authenticates each request with the assistant
+# account's app token through OPENCLOUD_MCP_BASIC_AUTH.
 services:
-  opencloud:
-    environment:
-      # Allow the MCP server to authenticate with the assistant account's app token.
-      PROXY_ENABLE_APP_AUTH: "true"
-
   opencloud-mcp:
-    image: ${OPENCLOUD_MCP_DOCKER_IMAGE:-ghcr.io/adrianofoschi/opencloud-mcp}:${OPENCLOUD_MCP_DOCKER_TAG:-v0.2.0}
+    image: ${OPENCLOUD_MCP_DOCKER_IMAGE:-opencloudeu/opencloud-mcp}:${OPENCLOUD_MCP_DOCKER_TAG:-0.2@sha256:4036092d3dafd23478bb1e7c41d2e7f7dba9f524b4080310150caf951249b49d}
+    command: ["--listen", ":8090"]
     networks:
       opencloud-net:
       mindroom-net:
     environment:
       OPENCLOUD_URL: http://opencloud:9200
-      # Send the public Host header (and X-Forwarded-Proto: https) to OpenCloud,
-      # so the private links in search results use the public address.
-      OPENCLOUD_HOST: ${OC_DOMAIN:-cloud.opencloud.test}${TRAEFIK_PORT_HTTPS:+:}${TRAEFIK_PORT_HTTPS:-}
-      OPENCLOUD_USER: ${OPENCLOUD_MCP_USER:?set OPENCLOUD_MCP_USER in .env}
-      OPENCLOUD_APP_TOKEN: ${OPENCLOUD_MCP_APP_TOKEN:?set OPENCLOUD_MCP_APP_TOKEN in .env}
-      MCP_TOKEN: ${OPENCLOUD_MCP_TOKEN:?set OPENCLOUD_MCP_TOKEN in .env}
-      # Empty optional values select the defaults of the pinned server.
-      TIKA_URL: ${OPENCLOUD_MCP_TIKA_URL:-}
-      READ_MAX_CHARS: ${OPENCLOUD_MCP_READ_MAX_CHARS:-}
-      DOWNLOAD_MAX_BYTES: ${OPENCLOUD_MCP_DOWNLOAD_MAX_BYTES:-}
+      OPENCLOUD_MCP_READ_ONLY: ${OPENCLOUD_MCP_READ_ONLY:-false}
+      OPENCLOUD_MCP_TOOLSETS: ${OPENCLOUD_MCP_TOOLSETS:-}
     depends_on:
       opencloud:
         condition: service_started
@@ -38,9 +24,9 @@ services:
 
   mindroom:
     environment:
-      # The inline config keeps this as a runtime ${OPENCLOUD_MCP_TOKEN} reference.
-      OPENCLOUD_MCP_TOKEN: ${OPENCLOUD_MCP_TOKEN:?set OPENCLOUD_MCP_TOKEN in .env}
+      # The inline config keeps this as a runtime ${OPENCLOUD_MCP_BASIC_AUTH} reference.
+      OPENCLOUD_MCP_BASIC_AUTH: ${OPENCLOUD_MCP_BASIC_AUTH:?set OPENCLOUD_MCP_BASIC_AUTH in .env}
     depends_on:
       opencloud-mcp:
-        # The pinned image has a Node fetch healthcheck for GET /health.
-        condition: service_healthy
+        # The pinned image has no healthcheck.
+        condition: service_started

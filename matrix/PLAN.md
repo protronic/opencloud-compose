@@ -155,9 +155,10 @@ Checked on the demo stack (2026-12-18):
 | Joining | Members with "Can edit" and "Can view" and the group member were in the room after opening the tab and could write |
 | Aligning | A new member of the space was invited when another member opened the tab. A removed member left the room and a new name arrived when the creator opened the tab |
 
-Checked for the service, not used: an app token (`auth-app`, `PROXY_ENABLE_APP_AUTH`) reads all
-project spaces through the Graph API where a password does not work with Keycloak, and Tuwunel
-takes an application service from environment variables (`TUWUNEL_APPSERVICE__<ID>__...`).
+Checked for the earlier service experiment, not used by the current modules: an app token
+(`auth-app`, `PROXY_ENABLE_APP_AUTH`) reads all project spaces through the Graph API where a password
+does not work with Keycloak, and Tuwunel takes an application service from environment variables
+(`TUWUNEL_APPSERVICE__<ID>__...`).
 
 ### Step 3: files
 
@@ -326,67 +327,99 @@ Open points:
   avatars may be an option.
 - Dashboard changes are not possible with the read-only configuration.
 
-### Step 6: read-only OpenCloud files through MCP
+### Step 6: official OpenCloud read/write tools through MCP
 
-The optional `matrix/opencloud-mcp.yml` module gives both MindRoom agents read-only access to files
-visible to a dedicated OpenCloud assistant account. The interface uses the individually maintained
-[`opencloud-mcp`](https://github.com/adrianofoschi/opencloud-mcp) image at the version pinned in the
-compose file.
+The optional `matrix/opencloud-mcp.yml` module gives both MindRoom agents access to the official
+[`opencloud-eu/opencloud-mcp`](https://github.com/opencloud-eu/opencloud-mcp) server. The compose file
+uses `opencloudeu/opencloud-mcp` from Docker Hub, pinned by digest, and exposes read and write tools
+subject to the dedicated assistant account's permissions and the restrictions in the README.
 
-Decisions for the implementation:
+**History:** the superseded iteration used the individually maintained
+[`adrianofoschi/opencloud-mcp`](https://github.com/adrianofoschi/opencloud-mcp) with two read-only
+tools and a shared Bearer secret. Its earlier demo results are history, not validation of this
+replacement.
 
-- **Module and tools:** add `matrix/opencloud-mcp.yml` after `matrix/mindroom.yml`; give both agents
-  the `mcp_opencloud` toolkit with read-only `search_files` and `read_file` tools (model-visible
-  names `opencloud_search_files` and `opencloud_read_file`), with no file write access.
-- **Account and secrets:** use a dedicated OpenCloud account with an expiring app token and a separate
-  Bearer secret shared by MindRoom and MCP. Document token rotation and keep real values out of Git.
+Implementation requirements:
+
+- **Module and image:** add `matrix/opencloud-mcp.yml` after `matrix/mindroom.yml`; start the official
+  server with `--listen :8090`, without a fixed user, and with `OPENCLOUD_URL=http://opencloud:9200`.
+  Use the digest-pinned multi-architecture `opencloudeu/opencloud-mcp` image. Pass through
+  `OPENCLOUD_MCP_READ_ONLY` with default `false` and `OPENCLOUD_MCP_TOOLSETS` with default empty
+  (all groups). Do not publish a port or create a Traefik route; do not assume a healthcheck that the
+  image does not provide.
 - **Network:** attach only MCP to both `opencloud-net` and `mindroom-net`; MindRoom stays off
-  `opencloud-net`. MCP publishes no port and gets no Traefik route.
-- **App authentication:** the module sets `PROXY_ENABLE_APP_AUTH=true`, while `auth-app` belongs in
-  `START_ADDITIONAL_SERVICES`. Compose uses the last `OC_ADD_RUN_SERVICES` value and both office modules
-  set that key, so this avoids an MCP/office overwrite and works with either office module and either
-  relative MCP/office file order.
-  Demo check (2026-12-20, OpenCloud 9.3.0): `auth-app` already runs without the entry, an app token
-  created with `opencloud auth-app create` lists a space and reads a file over WebDAV, a wrong token
-  gets 401; adding `auth-app` to `START_ADDITIONAL_SERVICES` starts cleanly as well.
-- **Configuration:** keep the MCP entry variable-controlled in MindRoom's existing inline configuration
-  rather than maintaining a second partial copy. The `OPENCLOUD_MCP_*` variables are an opt-in and
-  must stay unset or empty without the module. Document `--force-recreate` for inline changes.
-- **File references:** for a trailing name and `https://<host>/f/<id>`, search by name, require an exact
-  link match, read the matching file and follow `nextOffset`. No match or failure must be reported;
-  content must never be invented. The assistant account must belong to the space.
+  `opencloud-net` and reaches OpenCloud through MCP.
+- **MindRoom authentication:** use `OPENCLOUD_MCP_BASIC_AUTH` as the base64 payload of
+  `account:app-token`. MindRoom adds `Basic ` and sends `Authorization: Basic <payload>` per request
+  to `http://opencloud-mcp:8090/mcp`, with `allow_private_network: true`. This variable enables the
+  MCP entry, the `mcp_opencloud` toolkit and the agent instruction; without it, the baseline remains
+  unchanged. The rendered configuration must contain only the runtime reference, never the plaintext
+  secret. Document header generation, expiration and rotation in the README.
+- **Remove superseded configuration:** remove the old shared Bearer secret, server-side
+  account/app-token variables, Tika URL and read/download-limit pass-throughs, and the module's
+  `PROXY_ENABLE_APP_AUTH` plus `START_ADDITIONAL_SERVICES` auth-app prerequisite. OpenCloud 9.0.0 and
+  newer starts `auth-app` itself and accepts app tokens; retain the old settings only as a note for
+  older versions whose documentation requires them.
+- **Account and roles:** use a dedicated non-administrator OpenCloud account, an expiring app token
+  and membership only in intended spaces. Document that **Can view** allows reading and **Can edit**
+  also allows writing, and recommend the viewer role wherever writing is unnecessary.
+- **Tools:** document all 57 tools in the ten groups `spaces`, `files`, `search`, `trash`, `versions`,
+  `sharing`, `people`, `tags`, `activity` and `apps`. The module default is all tools;
+  `OPENCLOUD_MCP_READ_ONLY=true` offers only the 26 read tools, and `OPENCLOUD_MCP_TOOLSETS` selects
+  groups. Record that all 57 send roughly 55–59 KB of serialized tool definitions, including schemas,
+  with every model request (the exact size depends on JSON serialization), and that fewer groups save tokens.
+- **Agent instruction:** use the model-visible `opencloud_` prefix. For a trailing file name and
+  `https://<host>/f/<id>`, call `opencloud_get_item` with the URL-decoded part after `/f/` as `id`,
+  then call `opencloud_read_file` with the returned `space` and `path`. `get_item` takes `id` instead
+  of `space` and `path`; `read_file` takes `space` (name or ID) and `path`. Modify, move, share or
+  delete only on an explicit user request, report the action, report missing permissions or failures,
+  and never invent content.
+- **README limits:** retain clear warnings for (a) cross-room use of the assistant account's rights,
+  including modify/move/trash/share-with-people/create-public-link operations in every allowed space,
+  even from another space's room; (b) disclosure of read contents to the model provider; (c) the
+  server's **Lab status** and testing-not-production warning; (d) tool-description token overhead;
+  and (e) direct PDF text-layer reading without Tika versus content search's continuing dependency on
+  OpenCloud full-text search. Recommend read-only mode or toolsets without write tools, and a viewer
+  role where writing is unnecessary.
 
-Implementation and validation status:
+Validation status (coding agent, 2026-12-20):
 
-- [x] Document setup, networks, invitation globs, forthcoming chat settings and all four security limits
-      in the README; add commented demo settings in `config/opencloud/apps.matrix-demo.yaml`.
-- [x] `docker compose config -q` passes for the baseline, the MCP module, and combinations with
-      Collabora or Euro Office plus Tika. Both MCP/Collabora file orders retain `auth-app,collaboration`.
-- [x] Without the module and with the new variables unset or empty, the rendered baseline is byte-identical.
-      Omitting a required MCP variable stops Compose with that variable's name.
-- [x] `mindroom config validate` passes in the pinned MindRoom image for the baseline and MCP
-      configurations, without network access. The rendered inner YAML parses, both agents receive
-      `mcp_opencloud`, and the MindRoom config contains only the runtime token reference, not its value.
-- [x] Source review of the pinned opencloud-mcp release (commit `16c4f745`) and MindRoom release
-      (commit `6bd0e248`) found matching stateless Streamable HTTP initialization mechanics. This is
-      not a live interoperability test; the human checks below remain open.
+- [x] `docker compose config -q` passes for the demo combination with MindRoom and MCP, including
+      Collabora plus `search/tika.yml` and Euro Office plus `search/tika.yml`, without warnings. A missing
+      required variable names `OPENCLOUD_MCP_BASIC_AUTH`; omitting the module and the variable leaves the
+      previous rendered baseline byte-identical. The rendered image, command, networks, dependencies and
+      optional variable pass-throughs were checked.
+- [x] `mindroom config validate` passes in the pinned MindRoom image, offline and without ports, with and
+      without the module. The inner YAML, Basic runtime reference, both agents' toolkits and instructions
+      were checked. A recursive check of the rendered Compose found the test secret only in MindRoom's
+      environment, never in the inline configuration.
+- [x] Renovate's local manager detects `opencloudeu/opencloud-mcp` with `currentValue: 0.2` and the pinned
+      `currentDigest`; the package rule disables automerge.
+- [x] `docker buildx imagetools inspect` confirms the pinned digest and linux/amd64 plus linux/arm64. The
+      official v0.2.0 release binary's local stdio `tools/list` with dummy configuration confirms 57 tools
+      in ten groups and 26 with `readOnlyHint`, without an OpenCloud backend. The complete JSON-RPC line
+      measures 55,439 bytes; the tools array measures 59,398 bytes with Python's default JSON spacing.
+      These sizes cover the serialized definitions, not just description text.
+- [x] Live inventory on the demo stack (2026-12-20, OpenCloud 9.3.0): MindRoom connects at startup and
+      lists 57 tools. Probe containers list 26 tools with `OPENCLOUD_MCP_READ_ONLY=true` (30,538 bytes),
+      18 with `OPENCLOUD_MCP_TOOLSETS=files,search,versions` (8 of them writing) and 10 with both.
+- [x] Demo test with Mistral and a real key (2026-12-20): an unauthenticated request receives 401; a file
+      shared in a space room is read through `get_item` by id (answer after 5 s); a new file is created in
+      a subfolder; a line is appended to an existing file and OpenCloud keeps the earlier version; as a
+      viewer the write is refused with 403.
+- [ ] Still open: the same with Claude (the demo had no valid Anthropic API key), cross-room
+      consequences, sharing tools, and the rest of this list: verify that an unauthenticated request receives 401,
+      per-request Basic/app-token authentication, read and explicitly requested writes through chat,
+      read-only and narrowed-toolset behavior, viewer-role refusal of writes, cross-room consequences,
+      missing-permission errors, and no invented content. Rehearse app-token expiration and rotation.
+- [ ] Read a PDF through its text layer without an MCP Tika setting, and test content search separately
+      with OpenCloud full-text search provided by `search/tika.yml`.
 
-Human acceptance checks:
-
-- [x] Create a real app token for the assistant account and verify MCP authentication with it (demo
-      test 2026-12-20, account `ki-assistent`). Open: rehearse expiration and rotation.
-- [x] Share a file in a space room and address an agent: Mistral answered with the content of the
-      attached text file within 9 s (demo test 2026-12-20). Open: `nextOffset` continuation for a long
-      file, and the same with Claude.
-- [x] Request a file from a space where the assistant account is not a member: the agent reported that
-      the file was not found, named the missing membership and gave no content (demo test 2026-12-20).
-- [ ] Read a PDF with `OPENCLOUD_MCP_TIKA_URL=http://tika:9998` and content-search it through
-      the OpenCloud full-text index provided by `search/tika.yml`.
-- [x] Compatibility between the server's stateless Streamable HTTP handler and MindRoom's Python
-      `mcp` 2.3.0 client: MindRoom connects at startup and lists both tools (demo test 2026-12-20).
-- [ ] Confirm the target architecture and decide whether to operate the individually maintained image;
-      the reviewed manifest publishes linux/amd64 only. Also verify that OpenCloud returns a `link`
-      matching the chat permanent link, because the upstream field is optional and is not normalized.
+Read-only source basis for this revision: the official v0.2.0 documentation and source at commit
+`94bab8050f17de081636a3a43e16c2cd6e55d6b6`, and current `main` at commit
+`a32aadcfc18cdbd87db9a26884671fa1077514d9`. Current `main` documents newer search and OIDC options;
+those are not assumed for the pinned 0.2 image. These source, registry and binary checks are not a live
+interoperability test.
 
 ## Open questions
 
@@ -408,3 +441,12 @@ Human acceptance checks:
   with the demo names and with upper case and a dot. Not checked: names with characters that
   are no valid local part (umlauts, spaces), where Tuwunel falls back to another name.
 - Host names, certificates and the client secret for production.
+- Could per-user OpenID Connect with RFC 8693 token exchange remove limit (a), so that each person
+  acts with their own rights instead of the shared assistant account? The
+  [v0.2.0 sign-in documentation](https://github.com/opencloud-eu/opencloud-mcp/blob/94bab8050f17de081636a3a43e16c2cd6e55d6b6/docs/sign-in.md#keycloak)
+  refers to Keycloak 26.6 and newer but says this was not run against the server;
+  [current main](https://github.com/opencloud-eu/opencloud-mcp/blob/a32aadcfc18cdbd87db9a26884671fa1077514d9/docs/sign-in.md#keycloak)
+  reports Keycloak 26.8. Resource/audience support depends on the Keycloak version and setup, also see
+  the [MCP authorization](https://www.keycloak.org/securing-apps/mcp-authz-server) and
+  [token exchange](https://www.keycloak.org/securing-apps/token-exchange) guides. Compatibility therefore
+  remains open. This is out of scope for issue 36 and is neither implemented nor validated here.
