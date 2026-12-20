@@ -264,6 +264,178 @@ This setup includes:
 - Radicale as a CalDAV (calendars, to-do lists) and CardDAV (contacts) server
 - Users access to a Personal Calendar and Addressbook
 
+### With Matrix Chat
+
+[Tuwunel](https://github.com/matrix-construct/tuwunel) is a Matrix homeserver, [Element Web](https://github.com/element-hq/element-web) is the chat client in the browser. Users sign in with their OpenCloud account through Keycloak. Element Web opens in a browser tab of its own, it is not embedded in OpenCloud.
+
+```bash
+COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycloak.yml:traefik/ldap-keycloak.yml:matrix/tuwunel.yml:matrix/keycloak-client.yml:traefik/matrix.yml
+```
+
+| File | Purpose |
+| ---- | ------- |
+| `matrix/tuwunel.yml` | Tuwunel and Element Web |
+| `matrix/mindroom.yml` | MindRoom: AI agents "Claude" and "Mistral" as Matrix users (optional) |
+| `matrix/opencloud-mcp.yml` | Read-only OpenCloud file tools for both MindRoom agents (optional); add after `matrix/mindroom.yml` |
+| `matrix/keycloak-client.yml` | Creates the client `tuwunel` in the `openCloud` realm of `idm/ldap-keycloak.yml` when it is missing |
+| `traefik/matrix.yml` | Routes `MATRIX_DOMAIN` and `MATRIX_CHAT_DOMAIN` through Traefik |
+| `external-proxy/matrix.yml` | Publishes Tuwunel on `127.0.0.1:8008` and Element Web on `127.0.0.1:8009` for an external proxy |
+| `matrix/local-ca.yml` | Local testing: Tuwunel trusts the private CA in the certs directory |
+| `matrix/demo-external-site.yml` | Demo server: configures the chat web extension and adds Element Web to the OpenCloud app menu |
+
+Set `MATRIX_DOMAIN`, `MATRIX_CHAT_DOMAIN` and `MATRIX_OIDC_CLIENT_SECRET` in `.env`. Both domains need DNS entries and certificates like the OpenCloud domain. Inline `configs` need Docker Compose v2.23.1 or later.
+
+- **Server name:** `MATRIX_SERVER_NAME` (default: `MATRIX_DOMAIN`) is part of every user and room id. It cannot be changed after the first start.
+- **Accounts:** an account is created at the first sign-in through Keycloak and is named like the Keycloak user. The first account becomes the server admin. Registration with a password is disabled.
+- **Another identity provider:** leave out `matrix/keycloak-client.yml`, create a confidential client with the redirect URI `https://<MATRIX_DOMAIN>/_tuwunel/sso/callback/<client id>` there and set `MATRIX_OIDC_ISSUER_URL`, `MATRIX_OIDC_CLIENT_ID` and `MATRIX_OIDC_CLIENT_SECRET`.
+- **External proxy:** forward `MATRIX_DOMAIN` to port 8008 and `MATRIX_CHAT_DOMAIN` to port 8009.
+- **Federation:** disabled by default, enable it with `MATRIX_FEDERATION=true`.
+- **Encryption:** disabled on the server. Encryption cannot be enabled in a room, and encrypted messages are rejected. Element Web still shows its switch for encryption and a notice in unencrypted rooms; the switch has no effect.
+- **Finding users:** the user search of Element finds every account of the homeserver by name. An account exists after the first sign-in to the chat; before that a user can only be invited by the full address (`@<username>:<server name>`).
+- **Other clients:** Tuwunel runs its built-in OIDC server, so Element X and other clients with the next-generation Matrix login can sign in.
+
+The chat inside OpenCloud is the web extension `matrix-chat` ([protronic/web-app-matrix-chat](https://github.com/protronic/web-app-matrix-chat), see [web-app-submodules/README.md](web-app-submodules/README.md)): a "Chat" menu entry with room list, timeline and composer. Users sign in through a popup that closes by itself when the Keycloak session of OpenCloud exists. Add `matrix-chat` to `OC_WEB_APPS`, build it and set the URLs under which the browser reaches the homeserver and Element Web (with the port when it is not 443) in `config/opencloud/apps.yaml`:
+
+```yaml
+matrix-chat:
+  config:
+    # required: URL of the Matrix homeserver (MATRIX_DOMAIN)
+    homeserverUrl: "https://matrix.example.org"
+    # optional: URL of Element Web (MATRIX_CHAT_DOMAIN) for the "Open in Element" links
+    elementWebUrl: "https://chat.example.org"
+    # optional: false turns off the unread counter in the top bar, its background
+    # requests to the homeserver and the browser notifications (default: true)
+    #notifications: false
+    # optional, forthcoming matrix-chat release: dedicated OpenCloud assistant
+    # account and agents to invite into its space rooms; both settings are needed
+    #assistantUser: "kiext"
+    #assistantMatrixIds: ["@mindroom_claude:matrix.example.org", "@mindroom_mistral:matrix.example.org"]
+```
+
+`assistantUser` (the OpenCloud user name, compared case-insensitively) and `assistantMatrixIds` (up to ten unique, full Matrix IDs) are **forthcoming** optional `matrix-chat` settings. Both must be present and valid; otherwise the extension behaves as before. When enabled, direct or group membership of the assistant account in a space controls whether the listed agents are invited and retained during space-room setup and reconciliation. If the account is not a member, a moderator's reconciliation removes the agents. The Matrix ID derived from `assistantUser` is never invited, and the agents never become moderators. See [AI agents](#ai-agents-mindroom) for the account, invitation and security requirements.
+
+While OpenCloud is open in a browser tab, a chat symbol in the top bar counts unread messages and invitations. Users can turn on browser notifications in the "Chat" view. There is no push while the browser is closed; use Element for that.
+
+`matrix/tuwunel.yml` covers the rest: the homeserver is listed under `connect-src` of the content security policy, and `OC_DOMAIN` is an approved redirect host, so the popup shows no approval page.
+
+To show Element Web in the OpenCloud app menu too, build the `external-sites` web extension (`OC_WEB_APPS`) and add the site to `config/opencloud/apps.yaml`. The entry opens Element Web in a new tab. Embedding (`target: embedded`) does not work: the last page of the sign-in refuses to be shown in a frame.
+
+```yaml
+external-sites:
+  config:
+    sites:
+      - name: Element
+        url: "https://chat.example.org"
+        target: external
+        icon: chat-3
+```
+
+For a local test with `.env.demo-server.example`, use the Matrix `COMPOSE_FILE` line of that file. Tuwunel verifies the certificate of Keycloak, so the certificates in `certs/` have to be signed by a CA that is stored there as `rootCA.pem` (`MATRIX_CA_FILE`).
+
+#### AI agents (MindRoom)
+
+[MindRoom](https://github.com/mindroom-ai/mindroom) optionally adds two AI agents as Matrix users: `@mindroom_claude` uses the Anthropic API and `@mindroom_mistral` uses the Mistral API. MindRoom is not a homeserver; Tuwunel remains the homeserver.
+
+Address an agent in a room with `@claude` or `@mistral` as plain text, with its full ID (`@mindroom_claude:<server name>`, for example `@mindroom_claude:example.org`), or with a Matrix mention in Element or the OpenCloud chat. Without an address, nobody answers (`reply_mode: mentions`). Agents answer in the room, not in threads (`thread_mode: room`), because the OpenCloud chat has no threads.
+
+To enable the agents without file access, add `matrix/mindroom.yml` after `matrix/tuwunel.yml` in `COMPOSE_FILE`:
+
+```bash
+COMPOSE_FILE=docker-compose.yml:yjs/yjs.yml:traefik/opencloud.yml:idm/ldap-keycloak.yml:traefik/ldap-keycloak.yml:matrix/tuwunel.yml:matrix/mindroom.yml:matrix/keycloak-client.yml:traefik/matrix.yml
+```
+
+For optional read-only file access, insert `matrix/opencloud-mcp.yml` directly after `matrix/mindroom.yml` in that line and configure the variables below. Leave all `OPENCLOUD_MCP_*` variables unset or empty when the module is not included.
+
+Compose stops with the name of the variable if a required variable is missing.
+
+| Name | Meaning |
+| ---- | ------- |
+| `MINDROOM_API_KEY` | **Required.** Protects the dashboard and API, although neither is published. |
+| `MINDROOM_AS_TOKEN` | **Required.** Application-service token MindRoom uses to authenticate to Tuwunel. Generate it with `openssl rand -hex 32`. |
+| `MINDROOM_HS_TOKEN` | **Required.** Application-service token Tuwunel uses for MindRoom. Generate a different token with `openssl rand -hex 32`. |
+| `ANTHROPIC_API_KEY` | **Required.** API key for the Claude agent and the default model. |
+| `MISTRAL_API_KEY` | **Required.** API key for the Mistral agent. |
+| `MINDROOM_CLAUDE_MODEL` | **Optional.** Claude model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
+| `MINDROOM_MISTRAL_MODEL` | **Optional.** Mistral model ID; the default is listed in `matrix/mindroom.yml` and `.env.example`. |
+| `MINDROOM_CLAUDE_CONTEXT_WINDOW`, `MINDROOM_MISTRAL_CONTEXT_WINDOW` | **Optional.** Context window of the model in tokens; MindRoom uses it to compact long conversations. Check the model card when you change a model. |
+| `MINDROOM_ADMINS` | **Optional.** JSON list of platform administrator Matrix user IDs; default `[]`. |
+| `MINDROOM_ROOM_INVITES` | **Optional.** JSON list of users invited to the managed room; default `[]`. |
+| `MINDROOM_ACCEPT_INVITES_FROM` | **Optional.** JSON list of users whose invitations to additional rooms the agents accept; default `[]`. |
+| `MINDROOM_ROOM_NAME` | **Optional.** Display name of the managed room. |
+| `MINDROOM_TIMEZONE` | **Optional.** IANA timezone for dates, times and schedules. |
+| `MINDROOM_DATA_DIR` | **Optional.** Local data directory; it must be owned by UID/GID 1000:1000. |
+| `MINDROOM_DOCKER_IMAGE` | **Optional.** Docker image for the MindRoom container. |
+| `MINDROOM_DOCKER_TAG` | **Optional.** Docker tag for the MindRoom container; defaults to the pinned version. |
+
+In `.env`, enclose the JSON lists in single quotes, for example `MINDROOM_ROOM_INVITES='["@alan:example.org"]'`.
+
+At first start, MindRoom creates the accounts `@mindroom_claude`, `@mindroom_mistral`, `@mindroom_router` and `@mindroom_user`, the managed room (alias `#assistants:<server name>`, display name from `MINDROOM_ROOM_NAME`) and a space named "MindRoom". With an empty `MINDROOM_ROOM_INVITES`, nobody is invited; enter at least one user. Users in `MINDROOM_ACCEPT_INVITES_FROM` can invite the agents to other rooms; there, every member who has joined can talk to the agent.
+
+`MINDROOM_ACCEPT_INVITES_FROM` defaults to `[]` in this module, so the agents accept no invitations to additional rooms; this does not prevent them from joining their managed room. For the forthcoming chat-extension settings to invite agents into space rooms, allow all local users with a glob such as:
+
+```bash
+MINDROOM_ACCEPT_INVITES_FROM='["@*:matrix.example.org"]'
+```
+
+Replace `matrix.example.org` with `MATRIX_SERVER_NAME`. Each entry is matched case-sensitively against the inviter's full Matrix ID using Python `fnmatchcase` glob rules. **Security consequence:** a broad pattern lets every matching local user who is able to invite an agent make it join that room. Once joined, the room's members can address it and, with the optional MCP module, can use all file access granted to the assistant account; see the warning below. Use exact Matrix IDs instead of a broad glob unless that exposure is intentional.
+
+**Application service:** registration with a password remains disabled, so MindRoom registers its accounts as an application service. `matrix/mindroom.yml` places the registration in Tuwunel's `appservice_dir`: `id: mindroom`, an exclusive `@mindroom_*` namespace on its own server name, and no URL (`url: null`). If an `id` of `mindroom` or the same `as_token` has already been registered through the admin room, Tuwunel aborts loading application services at startup. Before starting it, run `!admin appservices unregister mindroom` in the admin room.
+
+**Where data goes:** a message that an agent answers is sent, together with the room's conversation history that MindRoom includes as context, to Anthropic (Claude) or Mistral. Mistral uses `api.mistral.ai` and its OpenAI-compatible endpoint `/openai/v1`, which Mistral's documentation calls "public preview". Room topics and summaries use `models.default` (Claude). Memory is off (`memory: none`): the default (`mem0` with an OpenAI embedder) sends a request to `api.openai.com` with every message, even when no OpenAI model is configured. Without the optional OpenCloud MCP module below, no tools are enabled; voice and knowledge bases are disabled. A known limitation of the pinned version is that MindRoom downloads default avatars for agents and the room from `raw.githubusercontent.com` (`mindroom-ai/assets`); this cannot be disabled.
+
+**Network and configuration:** the container is on its own network (`mindroom-net`) only with Tuwunel, so it cannot reach OpenCloud, Keycloak, LDAP or databases. It needs outbound access to the model APIs. The dashboard (port 8765) is not published and has no Traefik route. Compose generates `config.yaml` from `.env` and mounts it read-only. Make changes through `.env`, not through the dashboard. A value that only changes the generated `config.yaml` (models, room name, user lists, timezone) does not make `docker compose up -d` recreate the container; apply it with `docker compose up -d --force-recreate --no-deps mindroom`.
+
+**Measured size:** the image is about 7.2 GB unpacked and the idle container uses about 390 MB RAM. Two `nio` warnings at startup ("Error validating RoomResolveAliasResponse") are harmless.
+
+##### Optional OpenCloud file access (MCP)
+
+`matrix/opencloud-mcp.yml` adds [`ghcr.io/adrianofoschi/opencloud-mcp`](https://github.com/adrianofoschi/opencloud-mcp) at the version pinned in that compose file. Both agents receive the `mcp_opencloud` toolkit with its read-only `search_files` and `read_file` tools; the model-visible function names are `opencloud_search_files` and `opencloud_read_file`. There is no file write access. Add the module after `matrix/mindroom.yml` as shown above, and configure the following variables in `.env`:
+
+| Name | Meaning |
+| ---- | ------- |
+| `OPENCLOUD_MCP_USER` | **Required with the module.** User name of the dedicated OpenCloud assistant account, not a Matrix ID. |
+| `OPENCLOUD_MCP_APP_TOKEN` | **Required with the module.** OpenCloud app token for that account. |
+| `OPENCLOUD_MCP_TOKEN` | **Required with the module.** Separate Bearer secret shared by MindRoom and the MCP server. Generate a random value with `openssl rand -hex 32`; do not reuse the app token or either MindRoom application-service token. |
+| `OPENCLOUD_MCP_DOCKER_IMAGE` | **Optional.** Docker image for the MCP container; defaults to `ghcr.io/adrianofoschi/opencloud-mcp`. |
+| `OPENCLOUD_MCP_DOCKER_TAG` | **Optional.** Docker tag for the MCP container; defaults to the pinned version. |
+| `OPENCLOUD_MCP_TIKA_URL` | **Optional pass-through.** Apache Tika URL used for PDF/Office extraction. With `search/tika.yml`, set `OPENCLOUD_MCP_TIKA_URL=http://tika:9998`. |
+| `OPENCLOUD_MCP_READ_MAX_CHARS` | **Optional pass-through.** Maximum number of characters returned by one `read_file` call; long content is continued with `nextOffset`. |
+| `OPENCLOUD_MCP_DOWNLOAD_MAX_BYTES` | **Optional pass-through.** Maximum number of bytes downloaded for one `read_file` call. |
+
+**Account and app token.** Create a dedicated OpenCloud assistant account through your normal user management, or reuse an existing dedicated non-administrator account; do not use your personal or administrator account. Set `OPENCLOUD_MCP_USER` to its user name. Add the account with the OpenCloud role **"Can view"** (German UI: **"Kann anzeigen"**) only to the intended spaces. The assistant account must belong to a space before the agents can search or read that space's files.
+
+Create an app token with the following command, or in the account settings of OpenCloud:
+
+```bash
+opencloud auth-app create --user-name=<account> --expiration=<duration>
+```
+
+Set the resulting token as `OPENCLOUD_MCP_APP_TOKEN`. App tokens expire: choose the expiration deliberately, record the expiry date and rotate the token before it ends. Create a replacement, update `.env` and recreate the affected containers. When OpenCloud, MindRoom and MCP all need recreation, use:
+
+```bash
+docker compose up -d --force-recreate opencloud mindroom opencloud-mcp
+```
+
+`--force-recreate` is important for changes to MindRoom's generated inline configuration, which a plain `docker compose up -d` does not reliably detect. Recreate `opencloud` after changing the app-auth prerequisites below, `opencloud-mcp` after changing its account, token, Tika or limit values, and `mindroom` as well after changing the shared Bearer secret or generated configuration. Keep `.env` and all real tokens out of the repository; never put real credentials in the committed example files.
+
+**OpenCloud app authentication.** Add `auth-app` to the existing comma-separated `START_ADDITIONAL_SERVICES` value, retaining its other entries, for example:
+
+```bash
+START_ADDITIONAL_SERVICES="notifications,auth-app"
+```
+
+The MCP module sets `PROXY_ENABLE_APP_AUTH=true`. Keeping `auth-app` in `START_ADDITIONAL_SERVICES` is deliberate: Compose uses the last value of `OC_ADD_RUN_SERVICES` (last file wins), and both the Collabora and Euro Office modules also set that key while appending `collaboration` to `START_ADDITIONAL_SERVICES`. A module-specific overwrite could therefore discard either `auth-app` or `collaboration`. Because the office modules derive their value from `START_ADDITIONAL_SERVICES`, this prerequisite works with either office module and with either relative order of the MCP and office files.
+
+**Network and file references.** The MCP container is attached to both `opencloud-net` and `mindroom-net`. It has no published port and no Traefik route. MindRoom remains off `opencloud-net` and reaches OpenCloud only through the MCP container. A shared file reference ends with a name plus a permanent link of the form `https://<host>/f/<id>`. The agents are instructed to search by the name with `opencloud_search_files` (`search_files`), require an exact match between the message link and a result's `link`, and read the matching result's `file` with `opencloud_read_file` (`read_file`). They must use each returned `nextOffset` as the next `offset`, explicitly report no match or a read failure (including the requirement that the assistant account belong to the space), and never invent content.
+
+> [!WARNING]
+> **Read all four limits before enabling file access.** The tools are read-only, but they inherit the assistant account's complete visibility.
+>
+> 1. **(a) Cross-room access:** Anyone allowed to address the assistant in any room can make it search and read **every file visible to the assistant account**, including files belonging to another space or room. Therefore put the account only in spaces whose contents all chat users with assistant access may see.
+> 2. **(b) Model provider:** Contents returned by `read_file` go to the model provider (Anthropic or Mistral) so that it can answer. Do not enable file access for content that must not be disclosed to that provider.
+> 3. **(c) Tika:** Reading PDF/Office files requires Apache Tika; with `search/tika.yml`, set `OPENCLOUD_MCP_TIKA_URL=http://tika:9998`. Content search uses OpenCloud's full-text index and therefore also requires the Tika/full-text setup in `search/tika.yml`. Without MCP Tika only text formats can be read; without the OpenCloud full-text index, files can be searched by name only. The pinned server runs name and content searches in parallel, so a content-search error can fail the whole request instead of falling back to names.
+> 4. **(d) Third-party image:** The image is maintained by an individual. Keep the version pinned, and inspect the [source](https://github.com/adrianofoschi/opencloud-mcp) and release changes before changing versions.
+
 ### With Monitoring
 
 Enable monitoring capabilities with metrics endpoints using either method:
@@ -521,6 +693,7 @@ This repository uses a modular approach with multiple compose files:
 - `external-proxy/` - Configuration for external reverse proxies
 - `radicale/` - Radicale configuration
 - `yjs/` - Yjs server configuration (collaborative editing)
+- `matrix/` - Matrix chat (Tuwunel homeserver and Element Web, optional MindRoom AI agents and read-only OpenCloud file access through MCP)
 - `ai/` - AI assistant with Mistral for the typst-editor and Euro Office (see [ai/README.md](ai/README.md))
 - `config/` - Configuration files for OpenCloud, Keycloak, and LDAP
 

@@ -1,0 +1,151 @@
+---
+# MindRoom AI agents as application-service users of the Tuwunel homeserver.
+# Combine with matrix/tuwunel.yml and traefik/matrix.yml or external-proxy/matrix.yml.
+services:
+  mindroom:
+    image: ${MINDROOM_DOCKER_IMAGE:-ghcr.io/mindroom-ai/mindroom}:${MINDROOM_DOCKER_TAG:-v2026.12.576}
+    user: "1000:1000"
+    networks:
+      mindroom-net:
+    configs:
+      - source: mindroom-config
+        target: /app/config.yaml
+    environment:
+      MINDROOM_API_KEY: ${MINDROOM_API_KEY:?set MINDROOM_API_KEY in .env}
+      MINDROOM_CONFIG_PATH: /app/config.yaml
+      MINDROOM_STORAGE_PATH: /app/mindroom_data
+      # do not download optional tool dependencies at runtime.
+      MINDROOM_NO_AUTO_INSTALL_TOOLS: "1"
+      MATRIX_HOMESERVER: http://tuwunel:8008
+      MATRIX_SERVER_NAME: ${MATRIX_SERVER_NAME:-${MATRIX_DOMAIN:-matrix.opencloud.test}}
+      MATRIX_MANAGED_ACCOUNT_AUTH: appservice
+      MATRIX_APPSERVICE_TOKEN: ${MINDROOM_AS_TOKEN:?set MINDROOM_AS_TOKEN in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      MISTRAL_API_KEY: ${MISTRAL_API_KEY:?set MISTRAL_API_KEY in .env}
+    volumes:
+      - ${MINDROOM_DATA_DIR:-mindroom-data}:/app/mindroom_data
+    logging:
+      driver: ${LOG_DRIVER:-local}
+    restart: always
+
+  tuwunel:
+    networks:
+      mindroom-net:
+    labels:
+      # with this module tuwunel is on two networks. Without this label Traefik picks either
+      # address and answers with 504 whenever it picks the one in mindroom-net
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME}_opencloud-net"
+    environment:
+      TUWUNEL_APPSERVICE_DIR: /etc/tuwunel/appservices
+      # make the managed agent accounts visible in user search.
+      TUWUNEL_DIRECTORY__USERS__SHOW_APPSERVICE: "true"
+    configs:
+      - source: mindroom-appservice
+        target: /etc/tuwunel/appservices/mindroom.yaml
+
+configs:
+  mindroom-appservice:
+    content: |
+      id: mindroom
+      url: null
+      as_token: "${MINDROOM_AS_TOKEN:?set MINDROOM_AS_TOKEN in .env}"
+      hs_token: "${MINDROOM_HS_TOKEN:?set MINDROOM_HS_TOKEN in .env}"
+      sender_localpart: mindroom-appservice
+      namespaces:
+        users:
+          - exclusive: true
+            # tuwunel also checks that the user belongs to its own server name.
+            regex: '^@mindroom_.*:${MATRIX_SERVER_NAME:-${MATRIX_DOMAIN:-matrix.opencloud.test}}$$'
+
+  # Optional MCP uses one-line flow YAML because Compose replacements cannot span
+  # lines. With OPENCLOUD_MCP_TOKEN unset, the original blank line, roles and
+  # empty agent tool lists render unchanged. Set it only with opencloud-mcp.yml;
+  # leave it unset or empty otherwise.
+  mindroom-config:
+    content: |
+      # default serves the claude agent and room topics or summaries.
+      models:
+        default:
+          provider: anthropic
+          id: ${MINDROOM_CLAUDE_MODEL:-claude-sonnet-5-5}
+          # shown by chat clients next to an answer
+          display_name: ${MINDROOM_CLAUDE_MODEL:-claude-sonnet-5-5}
+          # token budget for history replay; without it MindRoom cannot compact long conversations
+          context_window: ${MINDROOM_CLAUDE_CONTEXT_WINDOW:-200000}
+          api_key: $${ANTHROPIC_API_KEY}
+        mistral:
+          provider: openai
+          id: ${MINDROOM_MISTRAL_MODEL:-mistral-large-latest}
+          display_name: ${MINDROOM_MISTRAL_MODEL:-mistral-large-latest}
+          context_window: ${MINDROOM_MISTRAL_CONTEXT_WINDOW:-128000}
+          api: chat_completions
+          api_key: $${MISTRAL_API_KEY}
+          extra_kwargs:
+            base_url: https://api.mistral.ai/openai/v1
+      ${OPENCLOUD_MCP_TOKEN:+mcp_servers: {opencloud: {transport: streamable-http, url: http://opencloud-mcp:3000/mcp, headers: {Authorization: 'Bearer $${OPENCLOUD_MCP_TOKEN}'}, allow_private_network: true}}}
+      agents:
+        claude:
+          display_name: Claude
+          role: General-purpose AI assistant.${OPENCLOUD_MCP_TOKEN:+ When a message ends with a file name and an OpenCloud link of the form https://<host>/f/<id>, use opencloud_search_files (the search_files tool) with the name, select only the hit whose link exactly matches the message link, pass its file field to opencloud_read_file (the read_file tool), and use each returned nextOffset as offset for further reads. If no exact hit is found or reading fails, say so and mention that the assistant account must be a member of the file's space; never invent file contents.}
+          model: default
+          rooms: [assistants]
+          tools: [${OPENCLOUD_MCP_TOKEN:+mcp_opencloud}]
+          include_default_tools: false
+          accept_invites: ${MINDROOM_ACCEPT_INVITES_FROM:-[]}
+          access:
+            current_room_members: true
+            members_of_rooms: []
+          thread_mode: room
+          knowledge_graph: false
+        mistral:
+          display_name: Mistral
+          role: General-purpose AI assistant.${OPENCLOUD_MCP_TOKEN:+ When a message ends with a file name and an OpenCloud link of the form https://<host>/f/<id>, use opencloud_search_files (the search_files tool) with the name, select only the hit whose link exactly matches the message link, pass its file field to opencloud_read_file (the read_file tool), and use each returned nextOffset as offset for further reads. If no exact hit is found or reading fails, say so and mention that the assistant account must be a member of the file's space; never invent file contents.}
+          model: mistral
+          rooms: [assistants]
+          tools: [${OPENCLOUD_MCP_TOKEN:+mcp_opencloud}]
+          include_default_tools: false
+          accept_invites: ${MINDROOM_ACCEPT_INVITES_FROM:-[]}
+          access:
+            current_room_members: true
+            members_of_rooms: []
+          thread_mode: room
+          knowledge_graph: false
+
+      defaults:
+        tools: []
+        desktop_pairing: disabled
+        knowledge_graph: false
+        thread_summary_model: default
+
+      # keep memory and optional voice features from calling other providers.
+      memory: none
+      voice:
+        enabled: false
+      calls:
+        enabled: false
+
+      administrators: ${MINDROOM_ADMINS:-[]}
+      room_defaults:
+        join_policy: invite
+        listed: false
+        encrypted: false
+      rooms:
+        assistants:
+          display_name: "${MINDROOM_ROOM_NAME:-KI-Assistenten}"
+          description: "Chat with the configured AI assistants"
+          invite_users: ${MINDROOM_ROOM_INVITES:-[]}
+          reply_mode: mentions
+
+      mindroom_user:
+        username: mindroom_user
+        display_name: MindRoomUser
+      matrix_space:
+        enabled: true
+        name: MindRoom
+      timezone: "${MINDROOM_TIMEZONE:-Europe/Berlin}"
+
+volumes:
+  mindroom-data:
+
+networks:
+  mindroom-net:

@@ -1,0 +1,11 @@
+---
+# only expose the ports when you know what you are doing!
+services:
+  tuwunel:
+    ports:
+      # expose the Matrix homeserver on all interfaces
+      - "0.0.0.0:8008:8008"
+  element-web:
+    ports:
+      # expose the Element Web client on all interfaces
+      - "0.0.0.0:8009:80"

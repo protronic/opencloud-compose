@@ -1,0 +1,26 @@
+maps:
+  config:
+    folderViewEnabled: false
+# Chat web extension (web-app-submodules/web-app-matrix-chat, "matrix-chat" in OC_WEB_APPS).
+# The URLs are https://{MATRIX_DOMAIN}:{TRAEFIK_PORT_HTTPS} and
+# https://{MATRIX_CHAT_DOMAIN}:{TRAEFIK_PORT_HTTPS} of .env.demo-server.example
+matrix-chat:
+  config:
+    homeserverUrl: "https://matrix.test.oc:9200"
+    elementWebUrl: "https://chat.test.oc:9200"
+    # Forthcoming matrix-chat settings; both are required for automatic assistant
+    # membership in space rooms. The OpenCloud account itself is not invited.
+    #assistantUser: "kiext"
+    #assistantMatrixIds: ["@mindroom_claude:matrix.test.oc", "@mindroom_mistral:matrix.test.oc"]
+external-sites:
+  config:
+    sites:
+      # For settings see: https://github.com/opencloud-eu/web-extensions/tree/main/packages/web-app-external-sites
+      # The URL is https://{MATRIX_CHAT_DOMAIN}:{TRAEFIK_PORT_HTTPS} of .env.demo-server.example
+      # Element Web, the full client, in a new tab. "Chat" is the entry of the extension.
+      - name: Element
+        url: "https://chat.test.oc:9200"
+        target: external
+        color: "#0DBD8B"
+        icon: chat-3
+        priority: 50

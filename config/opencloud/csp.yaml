@@ -14,6 +14,8 @@ directives:
     - 'https://mft.protronic-gmbh.de/'
     - 'wss://mft.protronic-gmbh.de/'
     - 'https://couch.protronic-gmbh.de/'
+    # Matrix homeserver (matrix/tuwunel.yml), used by the chat web extension
+    - 'https://${MATRIX_HOST|matrix.opencloud.test}/'
   default-src:
     - '''none'''
   font-src:
