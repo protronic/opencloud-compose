@@ -308,7 +308,9 @@ Playwright through the OpenCloud chat):
 - [x] The user search finds the agent accounts.
 - [x] A fresh volume is writable for UID 1000 (throwaway project, see above).
 - [ ] `@claude` and `@mistral` answer with real API keys, in Element and in the OpenCloud chat.
-- [ ] Mistral works through the OpenAI-compatible endpoint (public preview).
+- [x] Mistral works through the OpenAI-compatible endpoint (public preview): real answers in the
+      OpenCloud chat with the model name shown (demo test 2026-12-20). Claude is still open: the demo
+      had no valid Anthropic API key.
 
 Found in the demo test and changed in the module:
 
@@ -371,16 +373,17 @@ Implementation and validation status:
 
 Human acceptance checks:
 
-- [ ] Create a real app token for the assistant account, verify MCP authentication with it, and rehearse
-      expiration/rotation without committing the token.
-- [ ] Share a file in a space room and address an agent. Verify name search, exact-link selection, actual
-      file contents and `nextOffset` continuation for a long file.
-- [ ] Request a file from a space where the assistant account is not a member. Verify an explicit no-match
-      or denied-read response and no invented content.
+- [x] Create a real app token for the assistant account and verify MCP authentication with it (demo
+      test 2026-12-20, account `ki-assistent`). Open: rehearse expiration and rotation.
+- [x] Share a file in a space room and address an agent: Mistral answered with the content of the
+      attached text file within 9 s (demo test 2026-12-20). Open: `nextOffset` continuation for a long
+      file, and the same with Claude.
+- [x] Request a file from a space where the assistant account is not a member: the agent reported that
+      the file was not found, named the missing membership and gave no content (demo test 2026-12-20).
 - [ ] Read a PDF with `OPENCLOUD_MCP_TIKA_URL=http://tika:9998` and content-search it through
       the OpenCloud full-text index provided by `search/tika.yml`.
-- [ ] Prove compatibility between the server's stateless Streamable HTTP handler and MindRoom's Python
-      `mcp` 2.3.0 client. Source inspection alone does not establish this interoperability.
+- [x] Compatibility between the server's stateless Streamable HTTP handler and MindRoom's Python
+      `mcp` 2.3.0 client: MindRoom connects at startup and lists both tools (demo test 2026-12-20).
 - [ ] Confirm the target architecture and decide whether to operate the individually maintained image;
       the reviewed manifest publishes linux/amd64 only. Also verify that OpenCloud returns a `link`
       matching the chat permanent link, because the upstream field is optional and is not normalized.
