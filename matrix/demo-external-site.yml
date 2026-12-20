@@ -1,0 +1,9 @@
+---
+# Demo only: configures the chat web extension and shows Element Web in the OpenCloud app
+# menu by replacing apps.yaml with config/opencloud/apps.matrix-demo.yaml, which carries
+# the demo server URLs. On other installations add the "matrix-chat" and "external-sites"
+# entries of that file to your own apps.yaml.
+services:
+  opencloud:
+    volumes:
+      - ./config/opencloud/apps.matrix-demo.yaml:/etc/opencloud/apps.yaml
