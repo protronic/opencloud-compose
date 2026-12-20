@@ -33,3 +33,6 @@
 [submodule "web-app-submodules/md-preview"]
 	path = web-app-submodules/md-preview
 	url = git@github.com:protronic/web-app-md-preview.git
+[submodule "web-app-submodules/web-app-matrix-chat"]
+	path = web-app-submodules/web-app-matrix-chat
+	url = git@github.com:protronic/web-app-matrix-chat.git
