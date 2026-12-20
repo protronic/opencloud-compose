@@ -31,6 +31,10 @@ services:
   tuwunel:
     networks:
       mindroom-net:
+    labels:
+      # with this module tuwunel is on two networks. Without this label Traefik picks either
+      # address and answers with 504 whenever it picks the one in mindroom-net
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME}_opencloud-net"
     environment:
       TUWUNEL_APPSERVICE_DIR: /etc/tuwunel/appservices
       # make the managed agent accounts visible in user search.

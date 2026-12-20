@@ -288,6 +288,9 @@ v2.1.1 and MindRoom v2026.12.576 from the module, without ports and with dummy A
 - [x] The rendered `config.yaml` holds the `${...}` references, not the keys.
 - [x] At startup the only requests to third parties are three avatar downloads from
       `raw.githubusercontent.com`.
+- [x] Found on the demo stack: a second network on the Tuwunel container makes Traefik pick either
+      address, and the homeserver then answers with 504 from time to time. The module therefore
+      sets `traefik.docker.network` on `tuwunel`, like `traefik/opencloud.yml` does for OpenCloud.
 
 Demo test (open):
 
